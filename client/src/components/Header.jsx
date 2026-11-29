@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   Sun,
   Moon,
-  Bell,
+  Settings,
   ShieldCheck,
   ShieldAlert,
   Users,
@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
 import { formatConfidence } from '../utils/confidenceUtils';
+import { EmailSettingsModal } from './EmailSettingsModal';
 
 // Vector Cartoon Avatars for Anam, Maliha, and Mohsin (Offline SVG, 0 network lag)
 const CartoonAvatar = ({ type }) => {
@@ -80,7 +81,7 @@ export const Header = ({ isDarkMode, onToggleTheme, activeTab = 'dashboard' }) =
     notifications,
   } = useSecurity();
 
-  const [showNotifications, setShowNotifications] = useState(false);
+  const [showEmailSettings, setShowEmailSettings] = useState(false);
   const [showTeamMenu, setShowTeamMenu] = useState(false);
 
   const getPageTitle = () => {
@@ -150,55 +151,17 @@ export const Header = ({ isDarkMode, onToggleTheme, activeTab = 'dashboard' }) =
           </button>
         </div>
 
-        {/* Notification Bell */}
-        <div className="notification-wrapper">
+        {/* Settings Icon (Email Alerts & Google App Passwords) */}
+        <div className="settings-btn-wrapper">
           <button
-            className={`icon-btn ${notifications.length > 0 ? 'has-badge' : ''}`}
-            onClick={() => setShowNotifications(!showNotifications)}
-            title="Intruder Notifications"
+            className="icon-btn settings-btn"
+            onClick={() => setShowEmailSettings(true)}
+            title="Email Alert Settings (Google App Passwords)"
             type="button"
+            aria-label="Email Alert Settings"
           >
-            <Bell size={18} />
-            {notifications.length > 0 && (
-              <span className="notification-badge">{notifications.length}</span>
-            )}
+            <Settings size={18} />
           </button>
-
-          {showNotifications && (
-            <div className="dropdown-menu notification-dropdown">
-              <div className="notification-header">
-                <h4>Surveillance Alerts</h4>
-                {notifications.length > 0 && (
-                  <span className="badge-count">{notifications.length} new</span>
-                )}
-              </div>
-              <div className="notification-list">
-                {notifications.length === 0 ? (
-                  <div className="empty-notifications">
-                    <ShieldCheck size={28} />
-                    <p>No intruder threats detected</p>
-                    <small>System is monitoring perimeter</small>
-                  </div>
-                ) : (
-                  notifications.map((notif, idx) => (
-                    <div key={notif.id || idx} className="notification-item alert">
-                      <div className="notif-icon">🚨</div>
-                      <div className="notif-content">
-                        <div className="notif-title">Intruder Detected</div>
-                        <div className="notif-desc">
-                          {notif.cameraName || 'Main Camera'} • {notif.location || 'Perimeter'}
-                        </div>
-                        <div className="notif-meta">
-                          <span>{notif.timestamp}</span>
-                          <span className="conf-pill">{formatConfidence(notif.confidence, 96)}% Confidence</span>
-                        </div>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
         </div>
 
         <div className="header-divider-v"></div>
@@ -266,6 +229,12 @@ export const Header = ({ isDarkMode, onToggleTheme, activeTab = 'dashboard' }) =
           )}
         </div>
       </div>
+
+      {/* Email Alert Configuration Modal (Google App Password) */}
+      <EmailSettingsModal
+        isOpen={showEmailSettings}
+        onClose={() => setShowEmailSettings(false)}
+      />
     </header>
   );
 };

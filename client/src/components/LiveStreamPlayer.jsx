@@ -12,6 +12,17 @@ import { useSecurity } from '../context/useSecurity';
 import { apiDetectFrame } from '../services/api';
 import { formatConfidence } from '../utils/confidenceUtils';
 
+const SKELETON_CONNECTIONS = [
+  // Head
+  [0, 1], [0, 2], [1, 3], [2, 4],
+  // Shoulders & Torso
+  [5, 6], [5, 11], [6, 12], [11, 12],
+  // Arms
+  [5, 7], [7, 9], [6, 8], [8, 10],
+  // Legs
+  [11, 13], [13, 15], [12, 14], [14, 16],
+];
+
 export const LiveStreamPlayer = () => {
   const {
     protectionMode,
@@ -34,6 +45,19 @@ export const LiveStreamPlayer = () => {
 
   const [remoteStreamError, setRemoteStreamError] = useState(false);
   const [liveBox, setLiveBox] = useState(null);
+  const [streamDimensions, setStreamDimensions] = useState({ width: 16, height: 9 });
+
+  const updateDimensionsFromElement = (el) => {
+    if (!el) return;
+    const w = el.videoWidth || el.naturalWidth;
+    const h = el.videoHeight || el.naturalHeight;
+    if (w && h && w > 0 && h > 0) {
+      setStreamDimensions((prev) => {
+        if (prev.width === w && prev.height === h) return prev;
+        return { width: w, height: h };
+      });
+    }
+  };
 
   const containerRef = useRef(null);
   const videoRef = useRef(null);
@@ -41,6 +65,11 @@ export const LiveStreamPlayer = () => {
   const remoteVideoRef = useRef(null);
   const remoteImgRef = useRef(null);
   const canvasRef = useRef(null);
+
+  // Re-calibrate aspect ratio whenever active stream changes
+  useEffect(() => {
+    setStreamDimensions({ width: 16, height: 9 });
+  }, [activeStream?.id, activeStream?.url]);
 
   // Synchronize playback trigger from sidebar controls
   useEffect(() => {
@@ -102,6 +131,7 @@ export const LiveStreamPlayer = () => {
         if (sourceEl) {
           const w = sourceEl.videoWidth || sourceEl.naturalWidth || 640;
           const h = sourceEl.videoHeight || sourceEl.naturalHeight || 360;
+          updateDimensionsFromElement(sourceEl);
           if (w && canvas.width !== w) canvas.width = w;
           if (h && canvas.height !== h) canvas.height = h;
           ctx.drawImage(sourceEl, 0, 0, canvas.width, canvas.height);
@@ -146,16 +176,19 @@ export const LiveStreamPlayer = () => {
         // Update Sidebar Live Monitor & Log to Browser Console
         if (res) {
           updateDlTelemetry(res);
-          if (res.is_intruder && res.box) {
+          if (res.box) {
             setLiveBox({
               x: res.box[0],
               y: res.box[1],
               w: res.box[2],
               h: res.box[3],
-              label: (res.consecutive_frames ?? 0) >= 3 ? 'INTRUDER' : 'TARGET ACQUIRED',
+              label: res.activity_label || (res.threat_level === 'NORMAL' ? '🟢 Normal' : '🚨 Suspicious'),
+              activity: res.activity || 'NORMAL',
+              threatLevel: res.threat_level || (res.is_intruder ? 'SUSPICIOUS' : 'NORMAL'),
               confidence: formatConfidence(res.confidence, 96),
               isConfirmed: (res.consecutive_frames ?? 0) >= 3,
               frames: res.consecutive_frames ?? 0,
+              keypoints: res.keypoints || [],
             });
           } else {
             setLiveBox(null);
@@ -212,10 +245,13 @@ export const LiveStreamPlayer = () => {
             y: activeAlert.box?.[1] ?? 25,
             w: activeAlert.box?.[2] ?? 25,
             h: activeAlert.box?.[3] ?? 50,
-            label: 'INTRUDER CONFIRMED',
+            label: activeAlert.activityLabel || 'INTRUDER CONFIRMED',
+            activity: activeAlert.activity || 'INTRUDER',
+            threatLevel: activeAlert.threatLevel === 'Emergency Threat' || activeAlert.activity === 'FALLEN' ? 'EMERGENCY' : 'SUSPICIOUS',
             confidence: formatConfidence(activeAlert.confidence, 96),
             trackingId: activeAlert.id ? String(activeAlert.id).slice(-4) : 'ALERT',
             isConfirmed: true,
+            keypoints: liveBox?.keypoints || [],
           },
         ]
       : protectionMode && liveBox
@@ -225,10 +261,15 @@ export const LiveStreamPlayer = () => {
             y: liveBox.y,
             w: liveBox.w,
             h: liveBox.h,
-            label: `${liveBox.label} (${liveBox.frames}/3)`,
+            label: liveBox.threatLevel === 'NORMAL'
+              ? liveBox.label
+              : `${liveBox.label} (${liveBox.frames}/3)`,
+            activity: liveBox.activity,
+            threatLevel: liveBox.threatLevel,
             confidence: formatConfidence(liveBox.confidence, 96),
-            trackingId: 'SCAN',
+            trackingId: liveBox.threatLevel === 'NORMAL' ? 'SAFE' : 'SCAN',
             isConfirmed: liveBox.isConfirmed,
+            keypoints: liveBox.keypoints || [],
           },
         ]
       : [];
@@ -239,183 +280,304 @@ export const LiveStreamPlayer = () => {
       <canvas ref={canvasRef} width={640} height={360} style={{ display: 'none' }} />
 
       {/* Stream Container */}
-      <div className={`stream-player-container ${activeAlert ? 'alert-active' : ''}`}>
-        {/* Local Hardware Video Element */}
-        {(!activeStream || activeStream.type === 'local') && (
-          <video
-            ref={videoRef}
-            className="stream-media"
-            autoPlay
-            playsInline
-            muted
-            onLoadedMetadata={() => {
-              if (videoRef.current) {
-                videoRef.current.play().catch(() => {});
-              }
-            }}
-            style={{ display: hasCameraAccess ? 'block' : 'none' }}
-          />
-        )}
-
-        {/* Remote Stream Video / MJPEG Element */}
-        {activeStream?.type === 'remote' && (
-          (activeStream.url.includes('/video') || activeStream.url.includes('.mjpg')) ? (
-            <img
-              ref={remoteImgRef}
-              src={activeStream.url}
-              alt={activeStream.name}
-              className="stream-media remote-stream-media"
-              crossOrigin="anonymous"
-              onError={() => setRemoteStreamError(true)}
-              onLoad={() => setRemoteStreamError(false)}
-            />
-          ) : (
+      {/* Stream Container */}
+      <div
+        className={`stream-player-container ${activeAlert ? 'alert-active' : ''}`}
+        style={{
+          '--stream-aspect-ratio': `${streamDimensions.width} / ${streamDimensions.height}`,
+        }}
+      >
+        {/* Stream Viewport Stage (Locked 1:1 to exact stream aspect ratio) */}
+        <div
+          className="stream-viewport-stage"
+          style={{
+            aspectRatio: `${streamDimensions.width} / ${streamDimensions.height}`,
+          }}
+        >
+          {/* Local Hardware Video Element */}
+          {(!activeStream || activeStream.type === 'local') && (
             <video
-              ref={remoteVideoRef}
+              ref={videoRef}
+              className="stream-media"
+              autoPlay
+              playsInline
+              muted
+              onLoadedMetadata={(e) => {
+                updateDimensionsFromElement(e.target);
+                if (videoRef.current) {
+                  videoRef.current.play().catch(() => {});
+                }
+              }}
+              onPlaying={(e) => updateDimensionsFromElement(e.target)}
+              style={{ display: hasCameraAccess ? 'block' : 'none' }}
+            />
+          )}
+
+          {/* Remote Stream Video / MJPEG Element */}
+          {activeStream?.type === 'remote' && (
+            (activeStream.url.includes('/video') || activeStream.url.includes('.mjpg')) ? (
+              <img
+                ref={remoteImgRef}
+                src={activeStream.url}
+                alt={activeStream.name}
+                className="stream-media remote-stream-media"
+                crossOrigin="anonymous"
+                onError={() => setRemoteStreamError(true)}
+                onLoad={(e) => {
+                  setRemoteStreamError(false);
+                  updateDimensionsFromElement(e.target);
+                }}
+              />
+            ) : (
+              <video
+                ref={remoteVideoRef}
+                src={activeStream.url}
+                className="stream-media remote-stream-media"
+                autoPlay
+                loop
+                muted
+                playsInline
+                crossOrigin="anonymous"
+                onError={() => setRemoteStreamError(true)}
+                onPlay={(e) => {
+                  setRemoteStreamError(false);
+                  updateDimensionsFromElement(e.target);
+                }}
+                onLoadedMetadata={(e) => updateDimensionsFromElement(e.target)}
+              />
+            )
+          )}
+
+          {/* Uploaded Video File Playback Element */}
+          {activeStream?.type === 'video_file' && (
+            <video
+              ref={videoFileRef}
               src={activeStream.url}
-              className="stream-media remote-stream-media"
+              className="stream-media video-file-media"
               autoPlay
               loop
               muted
               playsInline
-              crossOrigin="anonymous"
-              onError={() => setRemoteStreamError(true)}
-              onPlay={() => setRemoteStreamError(false)}
+              controls
+              onPlay={(e) => {
+                setIsVideoPlaying(true);
+                updateDimensionsFromElement(e.target);
+              }}
+              onPause={() => setIsVideoPlaying(false)}
+              onLoadedMetadata={(e) => {
+                updateDimensionsFromElement(e.target);
+                if (videoFileRef.current) {
+                  videoFileRef.current.play().catch(() => {});
+                }
+              }}
             />
-          )
-        )}
+          )}
 
-        {/* Uploaded Video File Playback Element */}
-        {activeStream?.type === 'video_file' && (
-          <video
-            ref={videoFileRef}
-            src={activeStream.url}
-            className="stream-media video-file-media"
-            autoPlay
-            loop
-            muted
-            playsInline
-            controls
-            onPlay={() => setIsVideoPlaying(true)}
-            onPause={() => setIsVideoPlaying(false)}
-            onLoadedMetadata={() => {
-              if (videoFileRef.current) {
-                videoFileRef.current.play().catch(() => {});
-              }
-            }}
-          />
-        )}
+          {/* Fallback backdrop while camera is connecting or when camera is offline */}
+          {((!activeStream || activeStream.type === 'local') ? !hasCameraAccess : remoteStreamError) && (
+            <div className="stream-poster-viewport direct-camera-backdrop">
+              <img
+                src="https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?w=1600&auto=format&fit=crop&q=85"
+                alt="Direct System Camera Feed"
+                className="stream-media poster-img"
+                onLoad={(e) => updateDimensionsFromElement(e.target)}
+              />
+              <div className="stream-lens-overlay"></div>
 
-        {/* Fallback backdrop while camera is connecting or when camera is offline */}
-        {((!activeStream || activeStream.type === 'local') ? !hasCameraAccess : remoteStreamError) && (
-          <div className="stream-poster-viewport direct-camera-backdrop">
-            <img
-              src="https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?w=1600&auto=format&fit=crop&q=85"
-              alt="Direct System Camera Feed"
-              className="stream-media poster-img"
-            />
-            <div className="stream-lens-overlay"></div>
-
-            {/* Interactive System Camera Activation Card */}
-            {(!activeStream || activeStream.type === 'local') && !hasCameraAccess && (
-              <div className="camera-activation-overlay">
-                <div className="camera-activation-card">
-                  <div className="camera-activation-icon">
-                    <Camera size={26} className="text-orange" />
+              {/* Interactive System Camera Activation Card */}
+              {(!activeStream || activeStream.type === 'local') && !hasCameraAccess && (
+                <div className="camera-activation-overlay">
+                  <div className="camera-activation-card">
+                    <div className="camera-activation-icon">
+                      <Camera size={26} className="text-orange" />
+                    </div>
+                    <h4>{isCameraInitializing ? 'Connecting System Camera...' : 'System Camera Awaiting Activation'}</h4>
+                    <p>
+                      {cameraError || 'Allow browser camera access to monitor your room with deep learning intruder defense.'}
+                    </p>
+                    <button
+                      type="button"
+                      className="camera-activate-action-btn"
+                      onClick={startSystemCamera}
+                      disabled={isCameraInitializing}
+                    >
+                      {isCameraInitializing ? (
+                        <span>Connecting...</span>
+                      ) : (
+                        <>
+                          <Play size={13} fill="currentColor" />
+                          <span>Activate System Camera</span>
+                        </>
+                      )}
+                    </button>
                   </div>
-                  <h4>{isCameraInitializing ? 'Connecting System Camera...' : 'System Camera Awaiting Activation'}</h4>
-                  <p>
-                    {cameraError || 'Allow browser camera access to monitor your room with deep learning intruder defense.'}
-                  </p>
-                  <button
-                    type="button"
-                    className="camera-activate-action-btn"
-                    onClick={startSystemCamera}
-                    disabled={isCameraInitializing}
-                  >
-                    {isCameraInitializing ? (
-                      <span>Connecting...</span>
-                    ) : (
-                      <>
-                        <Play size={13} fill="currentColor" />
-                        <span>Activate System Camera</span>
-                      </>
-                    )}
-                  </button>
                 </div>
-              </div>
-            )}
+              )}
 
-            {activeStream?.type === 'remote' && remoteStreamError && (
-              <div className="remote-stream-error-notice">
-                <span>Connecting to remote stream: {activeStream.url}</span>
-              </div>
+              {activeStream?.type === 'remote' && remoteStreamError && (
+                <div className="remote-stream-error-notice">
+                  <span>Connecting to remote stream: {activeStream.url}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Real-Time Deep Learning Detection Bounding Box & Skeleton Overlay (Strictly Scaled to Stream Viewport) */}
+          <div className="stream-detection-layer">
+            {displayBoxes.map((box, index) => {
+              const isEmergency = box.threatLevel === 'EMERGENCY';
+              const isNormal = box.threatLevel === 'NORMAL';
+              const boxClass = isEmergency
+                ? 'emergency-box'
+                : isNormal
+                ? 'normal-box'
+                : box.isConfirmed
+                ? 'intruder-box'
+                : 'live-tracking-box';
+              const tagClass = isEmergency
+                ? 'emergency'
+                : isNormal
+                ? 'normal'
+                : box.isConfirmed
+                ? 'intruder'
+                : 'tracking';
+              const pulseClass = isEmergency
+                ? 'pulse-emergency'
+                : isNormal
+                ? 'pulse-normal'
+                : box.isConfirmed
+                ? 'pulse-danger'
+                : 'pulse-warning';
+
+              return (
+                <div
+                  key={index}
+                  className={`bounding-box ${boxClass}`}
+                  style={{
+                    left: `${box.x}%`,
+                    top: `${box.y}%`,
+                    width: `${box.w}%`,
+                    height: `${box.h}%`,
+                  }}
+                >
+                  <div className="box-corner tl"></div>
+                  <div className="box-corner tr"></div>
+                  <div className="box-corner bl"></div>
+                  <div className="box-corner br"></div>
+
+                  {/* Tag Header */}
+                  <div className={`box-tag ${tagClass}`}>
+                    <span className={pulseClass}></span>
+                    <strong>{box.label}</strong>
+                    <span className="box-conf">{box.confidence}%</span>
+                  </div>
+
+                  {/* Tracking ID */}
+                  <div className="box-tracking-id">
+                    <span>ID: #{box.trackingId}</span>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* SVG Skeleton Keypoints & Limbs Overlay */}
+            {displayBoxes.length > 0 && displayBoxes[0].keypoints && displayBoxes[0].keypoints.length > 0 && (
+              <svg
+                className="stream-skeleton-svg"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  width: '100%',
+                  height: '100%',
+                  pointerEvents: 'none',
+                  zIndex: 4,
+                }}
+              >
+                {SKELETON_CONNECTIONS.map(([p1, p2], cIdx) => {
+                  const k1 = displayBoxes[0].keypoints[p1];
+                  const k2 = displayBoxes[0].keypoints[p2];
+                  if (!k1 || !k2 || k1[2] < 0.25 || k2[2] < 0.25) return null;
+                  const strokeColor = displayBoxes[0].threatLevel === 'EMERGENCY'
+                    ? '#ef4444'
+                    : displayBoxes[0].threatLevel === 'NORMAL'
+                    ? '#22c55e'
+                    : '#f97316';
+                  return (
+                    <line
+                      key={`conn-${cIdx}`}
+                      x1={`${k1[0]}%`}
+                      y1={`${k1[1]}%`}
+                      x2={`${k2[0]}%`}
+                      y2={`${k2[1]}%`}
+                      stroke={strokeColor}
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeOpacity="0.85"
+                    />
+                  );
+                })}
+                {displayBoxes[0].keypoints.map((kp, kpIdx) => {
+                  if (!kp || kp[2] < 0.25) return null;
+                  const fillColor = displayBoxes[0].threatLevel === 'EMERGENCY'
+                    ? '#ef4444'
+                    : displayBoxes[0].threatLevel === 'NORMAL'
+                    ? '#22c55e'
+                    : '#f59e0b';
+                  return (
+                    <circle
+                      key={`kp-${kpIdx}`}
+                      cx={`${kp[0]}%`}
+                      cy={`${kp[1]}%`}
+                      r="1.2"
+                      fill={fillColor}
+                      stroke="#ffffff"
+                      strokeWidth="0.5"
+                      strokeOpacity="0.9"
+                    />
+                  );
+                })}
+              </svg>
             )}
+          </div>
+        </div>
+
+        {/* Standby Watermark when Protection Mode is OFF */}
+        {!protectionMode && (
+          <div className="standby-watermark">
+            <ShieldCheck size={18} className="text-muted" />
+            <div>
+              <strong>Protection Mode Standby</strong>
+              <p>Toggle "Protection Mode" ON to activate real-time intruder detection</p>
+            </div>
           </div>
         )}
 
-        {/* Real-Time Deep Learning Detection Bounding Box Overlay */}
-        <div className="stream-detection-layer">
-          {displayBoxes.map((box, index) => (
-            <div
-              key={index}
-              className={`bounding-box ${box.isConfirmed ? 'intruder-box' : 'live-tracking-box'}`}
-              style={{
-                left: `${box.x}%`,
-                top: `${box.y}%`,
-                width: `${box.w}%`,
-                height: `${box.h}%`,
-              }}
-            >
-              <div className="box-corner tl"></div>
-              <div className="box-corner tr"></div>
-              <div className="box-corner bl"></div>
-              <div className="box-corner br"></div>
-
-              {/* Tag Header */}
-              <div className={`box-tag ${box.isConfirmed ? 'intruder' : 'tracking'}`}>
-                <span className={box.isConfirmed ? 'pulse-danger' : 'pulse-warning'}></span>
-                <strong>{box.label}</strong>
-                <span className="box-conf">{box.confidence}%</span>
-              </div>
-
-              {/* Tracking ID */}
-              <div className="box-tracking-id">
-                <span>ID: #{box.trackingId}</span>
-              </div>
+        {/* AI Server Offline Helper Banner (Shows helpful guidance instead of an ugly crash) */}
+        {protectionMode && dlTelemetry?.ai_service_online === false && (
+          <div className="ai-offline-watermark">
+            <AlertTriangle size={18} className="text-amber" />
+            <div>
+              <strong>AI Inference Server Offline (Port 5001)</strong>
+              <p>Start Python server: <code>cd server/ai_service/mini_server && python server.py</code></p>
             </div>
-          ))}
+          </div>
+        )}
 
-          {/* Standby Watermark when Protection Mode is OFF */}
-          {!protectionMode && (
-            <div className="standby-watermark">
-              <ShieldCheck size={18} className="text-muted" />
-              <div>
-                <strong>Protection Mode Standby</strong>
-                <p>Toggle "Protection Mode" ON to activate real-time intruder detection</p>
-              </div>
-            </div>
-          )}
-
-          {/* AI Server Offline Helper Banner (Shows helpful guidance instead of an ugly crash) */}
-          {protectionMode && dlTelemetry?.ai_service_online === false && (
-            <div className="ai-offline-watermark">
-              <AlertTriangle size={18} className="text-amber" />
-              <div>
-                <strong>AI Inference Server Offline (Port 5001)</strong>
-                <p>Start Python server: <code>cd server/ai_service/mini_server && python server.py</code></p>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Top Bar: Only Live Badge (Clean - FHD, 100%, Wifi, On removed per instructions) */}
+        {/* Top Bar: Only Live Badge & Fullscreen */}
         <div className="stream-top-bar">
           <div className="stream-badges-left">
             <div className={`badge-pill ${activeStream?.type === 'video_file' ? 'video-badge' : 'live-badge'}`}>
               <span className="live-dot"></span>
               <span>{activeStream?.type === 'video_file' ? `Video • ${activeStream?.name || 'File'}` : `Live • ${activeStream?.name || 'Attached Camera'}`}</span>
             </div>
+            {streamDimensions.width > 16 && (
+              <div className="badge-pill aspect-ratio-badge" title="Stream Native Resolution">
+                <span>{streamDimensions.width}×{streamDimensions.height}</span>
+              </div>
+            )}
           </div>
 
           <div className="stream-badges-right">

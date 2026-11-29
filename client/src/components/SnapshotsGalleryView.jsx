@@ -216,7 +216,7 @@ export const SnapshotsGalleryView = () => {
                   <div className="open-snapshot-badges">
                     <div className="open-ai-pill">
                       <span className="ai-dot-pulse"></span>
-                      <span className="ai-label">INTRUDER</span>
+                      <span className="ai-label">{item.activity || 'INTRUDER'}</span>
                       <span className="ai-confidence">{formatConfidence(item.confidence, 96)}%</span>
                     </div>
 
@@ -244,7 +244,7 @@ export const SnapshotsGalleryView = () => {
                       <Clock size={12} className="text-muted" />
                       <span>{item.timestamp}</span>
                     </div>
-                    <span className="open-threat-tag">🚨 {item.threatLevel || 'Confirmed'}</span>
+                    <span className="open-threat-tag">{item.activityLabel || `🚨 ${item.threatLevel || 'Confirmed'}`}</span>
                   </div>
 
                   <div className="open-snapshot-cam-row">
@@ -308,8 +308,14 @@ export const SnapshotsGalleryView = () => {
                     <span className="meta-value">{selectedSnapshot.timestamp}</span>
                   </div>
                   <div className="inspect-meta-item">
-                    <span className="meta-label">Model Confidence</span>
+                    <span className="meta-label">Detected Activity</span>
                     <span className="meta-value text-red-bold">
+                      {selectedSnapshot.activityLabel || selectedSnapshot.activity || 'Suspicious Intruder'}
+                    </span>
+                  </div>
+                  <div className="inspect-meta-item">
+                    <span className="meta-label">Model Confidence</span>
+                    <span className="meta-value text-orange-bold">
                       {formatConfidence(selectedSnapshot.confidence, 96)}%
                     </span>
                   </div>

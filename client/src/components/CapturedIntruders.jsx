@@ -98,7 +98,7 @@ export const CapturedIntruders = () => {
                   {/* AI Detection Pill Overlay */}
                   <div className="snapshot-ai-badge">
                     <span className="ai-dot-pulse"></span>
-                    <span className="ai-badge-label">INTRUDER</span>
+                    <span className="ai-badge-label">{item.activity || 'INTRUDER'}</span>
                     <span className="ai-badge-conf">{formatConfidence(item.confidence, 96)}%</span>
                   </div>
 
@@ -116,7 +116,7 @@ export const CapturedIntruders = () => {
                   </div>
                   <div className="snapshot-camera-name">{item.camera}</div>
                   <div className="snapshot-threat-pill">
-                    <span>🚨 {item.threatLevel}</span>
+                    <span>{item.activityLabel || `🚨 ${item.threatLevel}`}</span>
                   </div>
                 </div>
               </div>
@@ -154,7 +154,7 @@ export const CapturedIntruders = () => {
                 />
                 <div className="inspect-bounding-box-mock">
                   <span className="box-tag-large">
-                    TARGET: INTRUDER ({formatConfidence(selectedSnapshot.confidence, 96)}%)
+                    {selectedSnapshot.activityLabel || 'TARGET: INTRUDER'} ({formatConfidence(selectedSnapshot.confidence, 96)}%)
                   </span>
                 </div>
               </div>
@@ -167,8 +167,12 @@ export const CapturedIntruders = () => {
                     <span className="meta-value">{selectedSnapshot.timestamp}</span>
                   </div>
                   <div className="inspect-meta-item">
+                    <span className="meta-label">Detected Activity</span>
+                    <span className="meta-value text-red-bold">{selectedSnapshot.activityLabel || selectedSnapshot.activity || 'Suspicious Intruder'}</span>
+                  </div>
+                  <div className="inspect-meta-item">
                     <span className="meta-label">Model Confidence</span>
-                    <span className="meta-value text-red-bold">{formatConfidence(selectedSnapshot.confidence, 96)}%</span>
+                    <span className="meta-value text-orange-bold">{formatConfidence(selectedSnapshot.confidence, 96)}%</span>
                   </div>
                   <div className="inspect-meta-item">
                     <span className="meta-label">Source Camera</span>
@@ -176,7 +180,7 @@ export const CapturedIntruders = () => {
                   </div>
                   <div className="inspect-meta-item">
                     <span className="meta-label">Detection Model</span>
-                    <span className="meta-value">{backendStatus?.model || 'YOLO11n (Ultralytics)'}</span>
+                    <span className="meta-value">{backendStatus?.model || 'YOLO11n-Pose (Ultralytics)'}</span>
                   </div>
                 </div>
 

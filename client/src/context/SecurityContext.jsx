@@ -415,6 +415,9 @@ export const SecurityProvider = ({ children }) => {
     confidence: 0,
     logit: 0,
     is_intruder: false,
+    activity: 'NORMAL',
+    activity_label: 'Standby',
+    threat_level: 'NORMAL',
     consecutive_frames: 0,
     required_frames: 3,
     in_cooldown: false,
@@ -435,8 +438,9 @@ export const SecurityProvider = ({ children }) => {
     const count = data.consecutive_frames || 0;
     const isAlert = data.is_intruder;
     const engTag = (data.engine || activeEngine || 'yolo11').toUpperCase();
+    const actLabel = data.activity_label || (isAlert ? '🚨POS' : '✅NORM');
 
-    const logLine = `${nowTime} [${engTag}] P:${confPercent}% | C:${count}/3 | ${isAlert ? '🚨POS' : '✅NORM'}`;
+    const logLine = `${nowTime} [${engTag}] P:${confPercent}% | C:${count}/3 | ${actLabel}`;
 
     if (data.engine && data.engine !== activeEngine) {
       setActiveEngine(data.engine);
@@ -447,6 +451,9 @@ export const SecurityProvider = ({ children }) => {
       confidence: confPercent,
       logit: data.logit || 0,
       is_intruder: Boolean(isAlert),
+      activity: data.activity || prev.activity || 'NORMAL',
+      activity_label: data.activity_label || prev.activity_label || 'Standby',
+      threat_level: data.threat_level || prev.threat_level || 'NORMAL',
       consecutive_frames: count,
       required_frames: data.required_frames || 3,
       in_cooldown: Boolean(data.in_cooldown),
@@ -585,6 +592,9 @@ export const SecurityProvider = ({ children }) => {
     const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const activeCam = cameras.find((c) => c.id === activeCameraId) || cameras[0];
     const safeConf = formatConfidence(detection?.confidence, 96);
+    const isEmergency = detection?.threatLevel === 'Emergency Threat' || detection?.threat_level === 'EMERGENCY' || detection?.activity === 'FALLEN';
+    const actLabel = detection?.activityLabel || (isEmergency ? '🚑 Fall Detected' : '🚨 Suspicious Activity');
+    const threatTag = isEmergency ? 'Emergency Threat' : (detection?.threatLevel || 'Suspicious Intruder');
 
     const alertEvent = {
       id: Date.now(),
@@ -592,10 +602,13 @@ export const SecurityProvider = ({ children }) => {
       cameraName: activeCam.name,
       location: activeCam.location,
       confidence: safeConf,
+      activity: detection?.activity || (isEmergency ? 'FALLEN' : 'SUSPICIOUS'),
+      activityLabel: actLabel,
+      threatLevel: threatTag,
       timestamp,
       box: detection?.box || [150, 100, 220, 340],
-      imageUrl: detection?.imageUrl || null,
-      message: `Unauthorized Person Detected in ${activeCam.location}!`,
+      imageUrl: detection?.imageUrl || detection?.image || null,
+      message: `${actLabel} in ${activeCam.location}!`,
     };
 
     setActiveAlert(alertEvent);
@@ -619,9 +632,9 @@ export const SecurityProvider = ({ children }) => {
     setActivityLog((prev) => [
       {
         id: alertEvent.id,
-        title: `🚨 INTRUDER DETECTED (${safeConf}% confidence)`,
+        title: `${actLabel} (${safeConf}% confidence)`,
         time: timestamp,
-        type: 'intruder',
+        type: isEmergency ? 'emergency' : 'intruder',
         category: 'alert',
         camera: camName,
       },
@@ -637,12 +650,14 @@ export const SecurityProvider = ({ children }) => {
       timestamp: `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
       camera: camName,
       confidence: `${safeConf}%`,
-      threatLevel: 'Live Breach Detected',
-      image: detection?.imageUrl || 'https://images.unsplash.com/photo-1509114397022-ed747cca3f65?w=600&auto=format&fit=crop&q=80',
+      threatLevel: threatTag,
+      activity: detection?.activity || (isEmergency ? 'FALLEN' : 'SUSPICIOUS'),
+      activityLabel: actLabel,
+      image: detection?.imageUrl || detection?.image || 'https://images.unsplash.com/photo-1509114397022-ed747cca3f65?w=600&auto=format&fit=crop&q=80',
       details:
         activeStream?.type === 'video_file'
-          ? `Intruder confirmed in uploaded video: ${activeStream.name}`
-          : 'Live unauthorized intruder detected by direct system camera feed.',
+          ? `${actLabel} confirmed in uploaded video: ${activeStream.name}`
+          : `${actLabel} confirmed by direct system camera feed.`,
       box: detection?.box || [30, 20, 35, 60],
     };
     setCapturedIntruders((prev) => [newSnapshot, ...prev]);

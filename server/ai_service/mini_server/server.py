@@ -94,11 +94,10 @@ class MiniServerHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
+            status_data = predictor.get_status()
             self.wfile.write(json.dumps({
                 "success": True,
-                "active_engine": "yolo11",
-                "yolo_available": predictor.HAS_YOLO,
-                "model": predictor.MODEL_NAME,
+                **status_data,
             }).encode("utf-8"))
         else:
             self.send_response(404)

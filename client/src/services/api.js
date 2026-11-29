@@ -215,3 +215,34 @@ export const createAlertWebSocket = (onAlertReceived, onStatusChange) => {
     },
   };
 };
+
+// -------------------------------------------------------------------
+// Email Alerts Settings API (Google App Passwords)
+// -------------------------------------------------------------------
+export const apiGetEmailSettings = async () => {
+  try {
+    const res = await client.get('/api/settings/email');
+    return res.data;
+  } catch (err) {
+    return { error: err.message };
+  }
+};
+
+export const apiSaveEmailSettings = async (settings) => {
+  try {
+    const res = await client.post('/api/settings/email', settings);
+    return res.data;
+  } catch (err) {
+    return { error: err.message };
+  }
+};
+
+export const apiTestEmailSettings = async (settings) => {
+  try {
+    const res = await client.post('/api/settings/email/test', settings);
+    return res.data;
+  } catch (err) {
+    return { error: err?.response?.data?.error || err.message };
+  }
+};
+
