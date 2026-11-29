@@ -5,5 +5,5 @@ torch>=2.0.0
 torchvision>=0.15.0
 pillow>=9.0.0
 
-# Optional: Ultra-fast YOLOv8 human detector & bounding box generator
-ultralytics>=8.0.0
+# State-of-the-Art YOLO11 detector & activity/pose estimator
+ultralytics>=8.3.0

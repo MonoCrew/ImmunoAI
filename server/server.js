@@ -101,7 +101,7 @@ app.get('/api/health', async (req, res) => {
   res.json({
     status: 'healthy',
     backend: 'Node.js Express Hub',
-    model: 'ImmunoAICNN (PyTorch)',
+    model: 'YOLO11n (Ultralytics)',
     ai_service_online: aiServiceOnline,
     ai_service_url: PYTHON_AI_URL,
     protection_mode: protectionMode,
@@ -115,7 +115,7 @@ app.get('/api/status', (req, res) => {
     confidence_threshold: confidenceThreshold,
     active_camera: 'cam1',
     fps: 30,
-    model: 'ImmunoAICNN (PyTorch)',
+    model: 'YOLO11n (Ultralytics)',
   });
 });
 
@@ -231,7 +231,7 @@ app.get('/api/intruders/snapshots', (req, res) => {
   res.json(snapshots);
 });
 
-// AI Engine toggle endpoints (YOLO vs Custom CNN)
+// AI Engine status endpoint (YOLO11)
 app.get('/api/model/engine', async (req, res) => {
   try {
     const response = await fetch(`${PYTHON_AI_URL}/engine`, { signal: AbortSignal.timeout(2000) });
@@ -242,7 +242,7 @@ app.get('/api/model/engine', async (req, res) => {
   } catch (err) {
     // fallback
   }
-  res.json({ active_engine: 'yolo', yolo_available: true, model: 'YOLOv8n (MS COCO)' });
+  res.json({ active_engine: 'yolo11', yolo_available: true, model: 'YOLO11n (Ultralytics)' });
 });
 
 app.post('/api/model/engine', async (req, res) => {

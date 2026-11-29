@@ -175,7 +175,7 @@ export const CapturedIntruders = () => {
                   </div>
                   <div className="inspect-meta-item">
                     <span className="meta-label">Detection Model</span>
-                    <span className="meta-value">{backendStatus?.model || 'ImmunoAICNN (PyTorch)'}</span>
+                    <span className="meta-value">{backendStatus?.model || 'YOLO11n (Ultralytics)'}</span>
                   </div>
                 </div>
 

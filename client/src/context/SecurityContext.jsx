@@ -256,20 +256,20 @@ export const SecurityProvider = ({ children }) => {
   // Real Captured Intruders Snapshot Gallery (Starts 100% empty, populated only by real camera captures)
   const [capturedIntruders, setCapturedIntruders] = useState([]);
 
-  // AI Engine State ('yolo' = YOLOv8 MS COCO, 'custom' = ImmunoAICNN PyTorch)
-  const [activeEngine, setActiveEngine] = useState('yolo');
+  // AI Engine State ('yolo11' = YOLO11n Ultralytics SOTA)
+  const [activeEngine, setActiveEngine] = useState('yolo11');
 
   const switchEngine = async (targetEngine) => {
-    const next = targetEngine || (activeEngine === 'yolo' ? 'custom' : 'yolo');
+    // Pure single-engine YOLO11 architecture
     playClickSound();
-    setActiveEngine(next);
+    setActiveEngine('yolo11');
     try {
-      const res = await apiSetEngine(next);
+      const res = await apiSetEngine('yolo11');
       if (res?.active_engine) {
         setActiveEngine(res.active_engine);
       }
     } catch (e) {
-      console.error('Failed to switch AI engine', e);
+      console.error('Failed to ping AI engine', e);
     }
   };
 
@@ -284,8 +284,8 @@ export const SecurityProvider = ({ children }) => {
     in_cooldown: false,
     cooldown_remaining_seconds: 0,
     inference_ms: 0,
-    engine: 'yolo',
-    model: 'YOLOv8n (MS COCO)',
+    engine: 'yolo11',
+    model: 'YOLO11n (Ultralytics)',
     recentLogs: [],
     lastUpdated: 0,
   });
@@ -297,7 +297,7 @@ export const SecurityProvider = ({ children }) => {
     const confPercent = (probVal * 100).toFixed(1);
     const count = data.consecutive_frames || 0;
     const isAlert = data.is_intruder;
-    const engTag = (data.engine || activeEngine || 'yolo').toUpperCase();
+    const engTag = (data.engine || activeEngine || 'yolo11').toUpperCase();
 
     const logLine = `${nowTime} [${engTag}] P:${confPercent}% | C:${count}/3 | ${isAlert ? '🚨POS' : '✅NORM'}`;
 
@@ -315,8 +315,8 @@ export const SecurityProvider = ({ children }) => {
       in_cooldown: Boolean(data.in_cooldown),
       cooldown_remaining_seconds: data.cooldown_remaining_seconds || 0,
       inference_ms: data.inference_ms || 18,
-      engine: data.engine || prev.engine || 'yolo',
-      model: data.model || prev.model || 'YOLOv8n (MS COCO)',
+      engine: data.engine || prev.engine || 'yolo11',
+      model: data.model || prev.model || 'YOLO11n (Ultralytics)',
       ai_service_online: data.ai_service_online !== undefined ? data.ai_service_online : true,
       lastUpdated: Date.now(),
     }));
@@ -328,7 +328,7 @@ export const SecurityProvider = ({ children }) => {
     checking: true,
     url: API_BASE_URL,
     fps: 0,
-    model: 'YOLOv8-Intruder (PyTorch)',
+    model: 'YOLO11n (Ultralytics)',
   });
 
   // Detection parameters
@@ -538,7 +538,7 @@ export const SecurityProvider = ({ children }) => {
           checking: false,
           url: API_BASE_URL,
           fps: res.data?.fps || 30,
-          model: res.data?.model || 'ImmunoAICNN (PyTorch)',
+          model: res.data?.model || 'YOLO11n (Ultralytics)',
         });
         await refreshSnapshots();
         const engData = await apiGetEngine();

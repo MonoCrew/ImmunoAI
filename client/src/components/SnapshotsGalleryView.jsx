@@ -319,7 +319,7 @@ export const SnapshotsGalleryView = () => {
                   <div className="inspect-meta-item">
                     <span className="meta-label">Detection Engine</span>
                     <span className="meta-value">
-                      {backendStatus?.model || 'ImmunoAICNN (PyTorch)'}
+                      {backendStatus?.model || 'YOLO11n (Ultralytics)'}
                     </span>
                   </div>
                   {selectedSnapshot.filename && (

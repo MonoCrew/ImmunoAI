@@ -9,7 +9,7 @@ import {
 import { useSecurity } from '../context/useSecurity';
 
 export const Sidebar = ({ activeTab = 'dashboard', onSelectTab, isExpanded, onToggleExpand }) => {
-  const { protectionMode, dlTelemetry, activeEngine, switchEngine } = useSecurity();
+  const { protectionMode, dlTelemetry } = useSecurity();
 
   const navItems = [
     { id: 'dashboard', icon: LayoutGrid, label: 'Dashboard' },
@@ -95,24 +95,11 @@ export const Sidebar = ({ activeTab = 'dashboard', onSelectTab, isExpanded, onTo
             </span>
           </div>
 
-          {/* Engine Selector (Dual Engine: YOLO vs Custom CNN) */}
+          {/* Active AI Model Badge (YOLO11 SOTA) */}
           <div className="ai-engine-selector-bar">
-            <button
-              type="button"
-              className={`ai-engine-pill ${activeEngine === 'yolo' ? 'active-yolo' : ''}`}
-              onClick={() => switchEngine('yolo')}
-              title="Version 1: Pretrained YOLOv8 (COCO) — 95%+ Accuracy & Bounding Boxes"
-            >
-              ⚡ YOLOv8 (Easy)
-            </button>
-            <button
-              type="button"
-              className={`ai-engine-pill ${activeEngine === 'custom' ? 'active-custom' : ''}`}
-              onClick={() => switchEngine('custom')}
-              title="Version 2: Custom ImmunoAICNN — Term Project Architecture"
-            >
-              🔬 Custom CNN
-            </button>
+            <div className="ai-engine-pill active-yolo" style={{ cursor: 'default', justifyContent: 'center', width: '100%', gap: '6px' }}>
+              <span>⚡ YOLO11 (Ultralytics)</span>
+            </div>
           </div>
 
           <div className="ai-telemetry-body">
@@ -150,11 +137,10 @@ export const Sidebar = ({ activeTab = 'dashboard', onSelectTab, isExpanded, onTo
       ) : (
         <div
           className="sidebar-collapsed-ai-badge"
-          onClick={() => switchEngine()}
-          title={`Engine: ${activeEngine.toUpperCase()} | Click to toggle | Prob: ${dlTelemetry.confidence}%`}
+          title={`Engine: YOLO11 | Prob: ${dlTelemetry.confidence}%`}
         >
           <Cpu size={16} className={protectionMode ? 'text-orange' : 'text-muted'} />
-          <span className="collapsed-engine-tag">{activeEngine.toUpperCase()}</span>
+          <span className="collapsed-engine-tag">YOLO11</span>
           <span className="collapsed-prob-text">{protectionMode ? `${Math.round(dlTelemetry.confidence)}%` : 'OFF'}</span>
         </div>
       )}

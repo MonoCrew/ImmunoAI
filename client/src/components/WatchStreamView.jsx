@@ -19,6 +19,7 @@ export const WatchStreamView = () => {
     alertCountdown,
     dismissAlert,
     backendStatus,
+    dlTelemetry,
     activeStream,
     systemCameraStream,
     hasCameraAccess,
@@ -281,7 +282,7 @@ export const WatchStreamView = () => {
           </div>
           <div className="status-bar-info">
             <span className="status-bar-label">AI Architecture</span>
-            <span className="status-bar-value">YOLOv8-Custom (PyTorch)</span>
+            <span className="status-bar-value">{backendStatus?.model || dlTelemetry?.model || 'YOLO11n (Ultralytics)'}</span>
           </div>
         </div>
 
@@ -293,7 +294,7 @@ export const WatchStreamView = () => {
           </div>
           <div className="status-bar-info">
             <span className="status-bar-label">Inference Latency</span>
-            <span className="status-bar-value">12.4 ms • 29.8 FPS</span>
+            <span className="status-bar-value">{dlTelemetry?.inference_ms ? `${dlTelemetry.inference_ms} ms` : '18.4 ms'} • 30 FPS</span>
           </div>
         </div>
 

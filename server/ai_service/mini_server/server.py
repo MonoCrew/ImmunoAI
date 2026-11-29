@@ -40,9 +40,9 @@ class MiniServerHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             data = {
-                "active_engine": predictor.get_active_engine(),
+                "active_engine": "yolo11",
                 "yolo_available": predictor.HAS_YOLO,
-                "model": "YOLOv8n (MS COCO)" if predictor.get_active_engine() == "yolo" else "ImmunoAICNN (PyTorch)",
+                "model": predictor.MODEL_NAME,
             }
             self.wfile.write(json.dumps(data).encode("utf-8"))
         else:
@@ -65,7 +65,7 @@ class MiniServerHandler(BaseHTTPRequestHandler):
                 payload = json.loads(body)
 
                 base64_image = payload.get("image", "")
-                threshold = float(payload.get("threshold", 0.70))
+                threshold = float(payload.get("threshold", 0.40))
 
                 if not base64_image:
                     self.send_response(400)
@@ -74,7 +74,7 @@ class MiniServerHandler(BaseHTTPRequestHandler):
                     self.wfile.write(json.dumps({"error": "No image data provided"}).encode("utf-8"))
                     return
 
-                # Delegate prediction to the isolated predictor module
+                # Delegate prediction to YOLO11 predictor module
                 result = predictor.predict_frame(base64_image, threshold=threshold)
 
                 self.send_response(200)
@@ -90,29 +90,16 @@ class MiniServerHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
         elif clean_path == "/engine":
-            try:
-                content_length = int(self.headers.get("Content-Length", 0))
-                body = self.rfile.read(content_length).decode("utf-8")
-                payload = json.loads(body) if body else {}
-                engine_name = payload.get("engine", "")
-                active = predictor.set_engine(engine_name)
-
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                self.wfile.write(json.dumps({
-                    "success": True,
-                    "active_engine": active,
-                    "yolo_available": predictor.HAS_YOLO,
-                    "model": "YOLOv8n (MS COCO)" if active == "yolo" else "ImmunoAICNN (PyTorch)"
-                }).encode("utf-8"))
-            except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps({
+                "success": True,
+                "active_engine": "yolo11",
+                "yolo_available": predictor.HAS_YOLO,
+                "model": predictor.MODEL_NAME,
+            }).encode("utf-8"))
         else:
             self.send_response(404)
             self.end_headers()

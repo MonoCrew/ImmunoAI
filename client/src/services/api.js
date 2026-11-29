@@ -63,13 +63,13 @@ export const apiDetectFrame = async (base64Image) => {
   }
 };
 
-// AI Engine toggle API ('yolo' vs 'custom')
+// AI Engine API (YOLO11)
 export const apiGetEngine = async () => {
   try {
     const res = await client.get('/api/model/engine');
     return res.data;
   } catch {
-    return { active_engine: 'yolo', yolo_available: true };
+    return { active_engine: 'yolo11', yolo_available: true, model: 'YOLO11n (Ultralytics)' };
   }
 };
 
