@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   Play,
   Film,
+  Users,
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
 import { apiDetectFrame } from '../services/api';
@@ -41,10 +42,12 @@ export const LiveStreamPlayer = () => {
     startSystemCamera,
     videoPlaybackTrigger,
     setIsVideoPlaying,
+    enabledAlertCategories,
   } = useSecurity();
 
   const [remoteStreamError, setRemoteStreamError] = useState(false);
   const [liveBox, setLiveBox] = useState(null);
+  const [liveDetections, setLiveDetections] = useState([]);
   const [streamDimensions, setStreamDimensions] = useState({ width: 16, height: 9 });
 
   const updateDimensionsFromElement = (el) => {
@@ -68,7 +71,13 @@ export const LiveStreamPlayer = () => {
 
   // Re-calibrate aspect ratio whenever active stream changes
   useEffect(() => {
-    setStreamDimensions({ width: 16, height: 9 });
+    if (activeStream?.type === 'video_file' && videoFileRef.current?.videoWidth) {
+      updateDimensionsFromElement(videoFileRef.current);
+    } else if ((!activeStream || activeStream?.type === 'local') && videoRef.current?.videoWidth) {
+      updateDimensionsFromElement(videoRef.current);
+    } else {
+      setStreamDimensions({ width: 16, height: 9 });
+    }
   }, [activeStream?.id, activeStream?.url]);
 
   // Synchronize playback trigger from sidebar controls
@@ -101,13 +110,21 @@ export const LiveStreamPlayer = () => {
     }
   }, [systemCameraStream, activeStream?.id, hasCameraAccess]);
 
-  // Frame Capture Loop: sends base64 image string to backend when Protection Mode is ON
+  // Fast, Low-Latency Frame Capture Loop: sends base64 image string to backend when Protection Mode is ON
   useEffect(() => {
     if (!protectionMode) return;
 
+    let isMounted = true;
     let isSending = false;
-    const interval = setInterval(async () => {
-      if (isSending) return;
+    let timerId = null;
+
+    const captureAndDetect = async () => {
+      if (!isMounted) return;
+      if (isSending) {
+        timerId = setTimeout(captureAndDetect, 40);
+        return;
+      }
+
       try {
         const video = videoRef.current;
         const videoFile = videoFileRef.current;
@@ -120,7 +137,10 @@ export const LiveStreamPlayer = () => {
         const isVideoFile = activeStream?.type === 'video_file';
 
         if (isVideoFile && videoFile && videoFile.readyState >= 2) {
-          if (videoFile.paused) return; // Do not scan paused frames
+          if (videoFile.paused) {
+            timerId = setTimeout(captureAndDetect, 120);
+            return;
+          }
           sourceEl = videoFile;
         } else if (isRemote) {
           sourceEl = remoteVideoRef.current || remoteImgRef.current;
@@ -129,15 +149,21 @@ export const LiveStreamPlayer = () => {
         }
 
         if (sourceEl) {
-          const w = sourceEl.videoWidth || sourceEl.naturalWidth || 640;
-          const h = sourceEl.videoHeight || sourceEl.naturalHeight || 360;
+          const nw = sourceEl.videoWidth || sourceEl.naturalWidth || 640;
+          const nh = sourceEl.videoHeight || sourceEl.naturalHeight || 360;
           updateDimensionsFromElement(sourceEl);
-          if (w && canvas.width !== w) canvas.width = w;
-          if (h && canvas.height !== h) canvas.height = h;
-          ctx.drawImage(sourceEl, 0, 0, canvas.width, canvas.height);
+
+          // Optimize inference frame to 640 width for sharp resolution on distant targets with fast encoding
+          const targetWidth = Math.min(640, nw);
+          const targetHeight = Math.max(1, Math.round((targetWidth / nw) * nh));
+          if (canvas.width !== targetWidth) canvas.width = targetWidth;
+          if (canvas.height !== targetHeight) canvas.height = targetHeight;
+          ctx.drawImage(sourceEl, 0, 0, targetWidth, targetHeight);
         } else {
-          // If in video file mode but not ready yet, skip sending dummy frame
-          if (isVideoFile) return;
+          if (isVideoFile) {
+            timerId = setTimeout(captureAndDetect, 150);
+            return;
+          }
           ctx.fillStyle = '#121418';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.fillStyle = '#64748b';
@@ -149,7 +175,6 @@ export const LiveStreamPlayer = () => {
         try {
           base64Image = canvas.toDataURL('image/jpeg', 0.70);
         } catch {
-          // If canvas tainted due to CORS on remote stream, proxy it through backend
           if (isRemote && activeStream?.url) {
             try {
               const pRes = await fetch(`/api/stream/proxy-snapshot?url=${encodeURIComponent(activeStream.url)}`);
@@ -167,58 +192,98 @@ export const LiveStreamPlayer = () => {
           }
         }
 
-        if (!base64Image) return;
+        if (!base64Image) {
+          timerId = setTimeout(captureAndDetect, 80);
+          return;
+        }
 
         isSending = true;
         const camName = isVideoFile ? `Video: ${activeStream?.name || 'Uploaded Video'}` : undefined;
-        const res = await apiDetectFrame(base64Image, camName);
+        const res = await apiDetectFrame(base64Image, camName, enabledAlertCategories);
 
-        // Update Sidebar Live Monitor & Log to Browser Console
-        if (res) {
+        if (res && isMounted) {
           updateDlTelemetry(res);
-          if (res.box) {
-            setLiveBox({
-              x: res.box[0],
-              y: res.box[1],
-              w: res.box[2],
-              h: res.box[3],
-              label: res.activity_label || (res.threat_level === 'NORMAL' ? '🟢 Normal' : '🚨 Suspicious'),
-              activity: res.activity || 'NORMAL',
-              threatLevel: res.threat_level || (res.is_intruder ? 'SUSPICIOUS' : 'NORMAL'),
-              confidence: formatConfidence(res.confidence, 96),
-              isConfirmed: (res.consecutive_frames ?? 0) >= 3,
-              frames: res.consecutive_frames ?? 0,
-              keypoints: res.keypoints || [],
+
+          const rawPeople = res.people || res.detections || (res.box ? [{
+            id: 1,
+            track_id: 1,
+            box: res.box,
+            activity: res.activity,
+            activity_label: res.activity_label,
+            threat_level: res.threat_level,
+            confidence: res.confidence,
+            keypoints: res.keypoints,
+            is_intruder: res.is_intruder,
+          }] : []);
+
+          if (rawPeople.length > 0) {
+            const parsed = rawPeople.map((p, idx) => {
+              const b = p.box || [0, 0, 0, 0];
+              const actKey = p.activity || 'NORMAL';
+              const isCatEnabled = enabledAlertCategories ? enabledAlertCategories[actKey] !== false : true;
+              const isEmergency = (p.threat_level === 'EMERGENCY' || p.activity === 'FALLEN') && isCatEnabled;
+              const isNormal = p.threat_level === 'NORMAL' || !isCatEnabled;
+              const confFormatted = formatConfidence(p.confidence, 96);
+              const isConfirmed = isCatEnabled && (isEmergency || ((res.consecutive_frames ?? 0) >= 3 && !isNormal));
+
+              let label = p.activity_label || (isNormal ? '🟢 Normal' : '🚨 Suspicious');
+              if (!isCatEnabled && p.activity_label) {
+                label = `${p.activity_label} (Filter Muted)`;
+              } else if (!isNormal && !isEmergency && (res.consecutive_frames ?? 0) > 0) {
+                label = `${label} (${res.consecutive_frames}/3)`;
+              }
+
+              return {
+                id: p.id ?? (idx + 1),
+                trackingId: p.track_id ? String(p.track_id).padStart(2, '0') : String(idx + 1).padStart(2, '0'),
+                x: b[0],
+                y: b[1],
+                w: b[2],
+                h: b[3],
+                label,
+                activity: p.activity || 'NORMAL',
+                threatLevel: isCatEnabled ? (p.threat_level || (isNormal ? 'NORMAL' : 'SUSPICIOUS')) : 'NORMAL',
+                confidence: confFormatted,
+                isConfirmed,
+                frames: res.consecutive_frames ?? 0,
+                keypoints: p.keypoints || [],
+              };
             });
+            setLiveDetections(parsed);
+            setLiveBox(parsed[0]);
           } else {
+            setLiveDetections([]);
             setLiveBox(null);
           }
-
-          console.log(
-            `%c[ImmunoAI YOLO11]%c [${isVideoFile ? 'VIDEO' : 'LIVE'}] Conf: ${(res.confidence ?? 0)}% | Logit: ${res.logit ?? 'N/A'} | Frames: ${res.consecutive_frames ?? 0}/3 | Latency: ${res.inference_ms ?? 0}ms`,
-            'color: #f97316; font-weight: bold;',
-            'color: #22c55e; font-weight: 500;'
-          );
         }
 
-        // Fail-safe immediate alert trigger if confirmed by continuous frames
-        if (res?.alert_triggered && res?.new_incident) {
+        if (res?.alert_triggered && res?.new_incident && isMounted) {
           triggerIntruderAlert(res.new_incident);
         }
       } catch (err) {
-        console.warn('Frame detection dispatch notice:', err?.message);
+        console.warn('Frame detection notice:', err?.message);
       } finally {
         isSending = false;
+        if (isMounted) {
+          // Fast adaptive loop: schedule next frame with minimal 60ms throttle
+          timerId = setTimeout(captureAndDetect, 60);
+        }
       }
-    }, 450); // ~2.2 FPS for rapid responsive detection
+    };
 
-    return () => clearInterval(interval);
-  }, [protectionMode, hasCameraAccess, activeStream?.id, activeStream?.type, activeStream?.url, activeStream?.name, triggerIntruderAlert, updateDlTelemetry]);
+    captureAndDetect();
 
-  // Clear live box if protection mode disarmed
+    return () => {
+      isMounted = false;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [protectionMode, hasCameraAccess, activeStream?.id, activeStream?.type, activeStream?.url, activeStream?.name, triggerIntruderAlert, updateDlTelemetry, enabledAlertCategories]);
+
+  // Clear live detections if protection mode disarmed
   useEffect(() => {
     if (!protectionMode) {
       setLiveBox(null);
+      setLiveDetections([]);
     }
   }, [protectionMode]);
 
@@ -236,11 +301,16 @@ export const LiveStreamPlayer = () => {
     }
   };
 
-  // Active displayed bounding boxes (live tracking box + confirmed alert boxes)
+  // Active displayed bounding boxes (all detected people or fallback alert)
   const displayBoxes =
-    activeAlert && protectionMode
+    !protectionMode
+      ? []
+      : liveDetections.length > 0
+      ? liveDetections
+      : activeAlert
       ? [
           {
+            id: 'alert',
             x: activeAlert.box?.[0] ?? 35,
             y: activeAlert.box?.[1] ?? 25,
             w: activeAlert.box?.[2] ?? 25,
@@ -252,24 +322,6 @@ export const LiveStreamPlayer = () => {
             trackingId: activeAlert.id ? String(activeAlert.id).slice(-4) : 'ALERT',
             isConfirmed: true,
             keypoints: liveBox?.keypoints || [],
-          },
-        ]
-      : protectionMode && liveBox
-      ? [
-          {
-            x: liveBox.x,
-            y: liveBox.y,
-            w: liveBox.w,
-            h: liveBox.h,
-            label: liveBox.threatLevel === 'NORMAL'
-              ? liveBox.label
-              : `${liveBox.label} (${liveBox.frames}/3)`,
-            activity: liveBox.activity,
-            threatLevel: liveBox.threatLevel,
-            confidence: formatConfidence(liveBox.confidence, 96),
-            trackingId: liveBox.threatLevel === 'NORMAL' ? 'SAFE' : 'SCAN',
-            isConfirmed: liveBox.isConfirmed,
-            keypoints: liveBox.keypoints || [],
           },
         ]
       : [];
@@ -284,6 +336,7 @@ export const LiveStreamPlayer = () => {
       <div
         className={`stream-player-container ${activeAlert ? 'alert-active' : ''}`}
         style={{
+          aspectRatio: `${streamDimensions.width} / ${streamDimensions.height}`,
           '--stream-aspect-ratio': `${streamDimensions.width} / ${streamDimensions.height}`,
         }}
       >
@@ -308,6 +361,8 @@ export const LiveStreamPlayer = () => {
                   videoRef.current.play().catch(() => {});
                 }
               }}
+              onLoadedData={(e) => updateDimensionsFromElement(e.target)}
+              onCanPlay={(e) => updateDimensionsFromElement(e.target)}
               onPlaying={(e) => updateDimensionsFromElement(e.target)}
               style={{ display: hasCameraAccess ? 'block' : 'none' }}
             />
@@ -339,11 +394,17 @@ export const LiveStreamPlayer = () => {
                 playsInline
                 crossOrigin="anonymous"
                 onError={() => setRemoteStreamError(true)}
+                onLoadedMetadata={(e) => updateDimensionsFromElement(e.target)}
+                onLoadedData={(e) => updateDimensionsFromElement(e.target)}
+                onCanPlay={(e) => updateDimensionsFromElement(e.target)}
                 onPlay={(e) => {
                   setRemoteStreamError(false);
                   updateDimensionsFromElement(e.target);
                 }}
-                onLoadedMetadata={(e) => updateDimensionsFromElement(e.target)}
+                onPlaying={(e) => {
+                  setRemoteStreamError(false);
+                  updateDimensionsFromElement(e.target);
+                }}
               />
             )
           )}
@@ -359,17 +420,23 @@ export const LiveStreamPlayer = () => {
               muted
               playsInline
               controls
-              onPlay={(e) => {
-                setIsVideoPlaying(true);
-                updateDimensionsFromElement(e.target);
-              }}
-              onPause={() => setIsVideoPlaying(false)}
               onLoadedMetadata={(e) => {
                 updateDimensionsFromElement(e.target);
                 if (videoFileRef.current) {
                   videoFileRef.current.play().catch(() => {});
                 }
               }}
+              onLoadedData={(e) => updateDimensionsFromElement(e.target)}
+              onCanPlay={(e) => updateDimensionsFromElement(e.target)}
+              onPlay={(e) => {
+                setIsVideoPlaying(true);
+                updateDimensionsFromElement(e.target);
+              }}
+              onPlaying={(e) => {
+                setIsVideoPlaying(true);
+                updateDimensionsFromElement(e.target);
+              }}
+              onPause={() => setIsVideoPlaying(false)}
             />
           )}
 
@@ -480,8 +547,8 @@ export const LiveStreamPlayer = () => {
               );
             })}
 
-            {/* SVG Skeleton Keypoints & Limbs Overlay */}
-            {displayBoxes.length > 0 && displayBoxes[0].keypoints && displayBoxes[0].keypoints.length > 0 && (
+            {/* SVG Skeleton Keypoints & Limbs Overlay (Rendered for ALL detected people) */}
+            {displayBoxes.some((b) => b.keypoints && b.keypoints.length > 0) && (
               <svg
                 className="stream-skeleton-svg"
                 viewBox="0 0 100 100"
@@ -496,47 +563,48 @@ export const LiveStreamPlayer = () => {
                   zIndex: 4,
                 }}
               >
-                {SKELETON_CONNECTIONS.map(([p1, p2], cIdx) => {
-                  const k1 = displayBoxes[0].keypoints[p1];
-                  const k2 = displayBoxes[0].keypoints[p2];
-                  if (!k1 || !k2 || k1[2] < 0.25 || k2[2] < 0.25) return null;
-                  const strokeColor = displayBoxes[0].threatLevel === 'EMERGENCY'
-                    ? '#ef4444'
-                    : displayBoxes[0].threatLevel === 'NORMAL'
-                    ? '#22c55e'
-                    : '#f97316';
+                {displayBoxes.map((person, pIdx) => {
+                  if (!person.keypoints || person.keypoints.length === 0) return null;
+                  const isEm = person.threatLevel === 'EMERGENCY' || person.activity === 'FALLEN';
+                  const isNorm = person.threatLevel === 'NORMAL';
+                  const strokeColor = isEm ? '#ef4444' : isNorm ? '#22c55e' : '#f97316';
+                  const jointColor = isEm ? '#ef4444' : isNorm ? '#22c55e' : '#f59e0b';
+
                   return (
-                    <line
-                      key={`conn-${cIdx}`}
-                      x1={`${k1[0]}%`}
-                      y1={`${k1[1]}%`}
-                      x2={`${k2[0]}%`}
-                      y2={`${k2[1]}%`}
-                      stroke={strokeColor}
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                      strokeOpacity="0.85"
-                    />
-                  );
-                })}
-                {displayBoxes[0].keypoints.map((kp, kpIdx) => {
-                  if (!kp || kp[2] < 0.25) return null;
-                  const fillColor = displayBoxes[0].threatLevel === 'EMERGENCY'
-                    ? '#ef4444'
-                    : displayBoxes[0].threatLevel === 'NORMAL'
-                    ? '#22c55e'
-                    : '#f59e0b';
-                  return (
-                    <circle
-                      key={`kp-${kpIdx}`}
-                      cx={`${kp[0]}%`}
-                      cy={`${kp[1]}%`}
-                      r="1.2"
-                      fill={fillColor}
-                      stroke="#ffffff"
-                      strokeWidth="0.5"
-                      strokeOpacity="0.9"
-                    />
+                    <g key={`person-skeleton-${person.id || pIdx}`}>
+                      {SKELETON_CONNECTIONS.map(([p1, p2], cIdx) => {
+                        const k1 = person.keypoints[p1];
+                        const k2 = person.keypoints[p2];
+                        if (!k1 || !k2 || k1[2] < 0.25 || k2[2] < 0.25) return null;
+                        return (
+                          <line
+                            key={`p-${person.id || pIdx}-conn-${cIdx}`}
+                            x1={`${k1[0]}%`}
+                            y1={`${k1[1]}%`}
+                            x2={`${k2[0]}%`}
+                            y2={`${k2[1]}%`}
+                            stroke={strokeColor}
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeOpacity="0.85"
+                          />
+                        );
+                      })}
+                      {person.keypoints.map((kp, kpIdx) => {
+                        if (!kp || kp[2] < 0.25) return null;
+                        return (
+                          <circle
+                            key={`p-${person.id || pIdx}-kp-${kpIdx}`}
+                            cx={`${kp[0]}%`}
+                            cy={`${kp[1]}%`}
+                            r="1.4"
+                            fill={jointColor}
+                            stroke="#000000"
+                            strokeWidth="0.5"
+                          />
+                        );
+                      })}
+                    </g>
                   );
                 })}
               </svg>
@@ -566,13 +634,30 @@ export const LiveStreamPlayer = () => {
           </div>
         )}
 
-        {/* Top Bar: Only Live Badge & Fullscreen */}
+        {/* Top Bar: Live Badge, People Counter & Fullscreen */}
         <div className="stream-top-bar">
           <div className="stream-badges-left">
             <div className={`badge-pill ${activeStream?.type === 'video_file' ? 'video-badge' : 'live-badge'}`}>
               <span className="live-dot"></span>
               <span>{activeStream?.type === 'video_file' ? `Video • ${activeStream?.name || 'File'}` : `Live • ${activeStream?.name || 'Attached Camera'}`}</span>
             </div>
+            {protectionMode && displayBoxes.length > 0 && (
+              <div
+                className="badge-pill people-count-badge"
+                style={{
+                  background: 'rgba(34, 197, 94, 0.14)',
+                  borderColor: 'rgba(34, 197, 94, 0.4)',
+                  color: '#22c55e',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  fontWeight: 600,
+                }}
+              >
+                <Users size={12} />
+                <span>{displayBoxes.length} {displayBoxes.length === 1 ? 'Person' : 'People'}</span>
+              </div>
+            )}
             {streamDimensions.width > 16 && (
               <div className="badge-pill aspect-ratio-badge" title="Stream Native Resolution">
                 <span>{streamDimensions.width}×{streamDimensions.height}</span>

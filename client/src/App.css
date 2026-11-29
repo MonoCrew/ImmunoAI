@@ -809,18 +809,20 @@
 
 .stream-player-container {
   width: 100%;
+  max-width: 100%;
   aspect-ratio: var(--stream-aspect-ratio, 16 / 9);
-  max-height: 520px;
+  max-height: 600px;
   border-radius: var(--radius-card);
   overflow: hidden;
   position: relative;
-  background-color: #0F1115;
+  background-color: #0c0e12;
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.08);
   border: 2px solid transparent;
   transition: border-color 0.3s ease, box-shadow 0.3s ease;
   display: flex;
   align-items: center;
   justify-content: center;
+  margin: 0 auto;
 }
 
 .stream-player-container.alert-active {
@@ -839,8 +841,6 @@
   position: relative;
   width: 100%;
   height: 100%;
-  max-width: 100%;
-  max-height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -860,7 +860,7 @@
 .stream-media {
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
   display: block;
 }
 
@@ -1617,43 +1617,83 @@
 
 .inspect-image-wrapper {
   width: 100%;
-  max-height: 360px;
+  max-height: 440px;
   border-radius: 8px;
   overflow: hidden;
   position: relative;
-  background-color: #0F1115;
+  background-color: #0c0e12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.inspect-image-inner {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  max-height: 440px;
+  line-height: 0;
 }
 
 .inspect-big-img {
-  width: 100%;
-  height: 100%;
-  max-height: 360px;
-  object-fit: cover;
+  max-width: 100%;
+  max-height: 440px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
   display: block;
 }
 
-.inspect-bounding-box-mock {
+.inspect-actual-bounding-box {
   position: absolute;
-  top: 15%;
-  left: 25%;
-  width: 45%;
-  height: 70%;
-  border: 2px solid var(--status-red);
-  background: rgba(239, 68, 68, 0.12);
-  box-shadow: 0 0 16px rgba(239, 68, 68, 0.4);
+  border: 2px solid var(--accent-orange, #f97316);
+  background: rgba(249, 115, 22, 0.18);
+  box-shadow: 0 0 16px rgba(249, 115, 22, 0.5);
   pointer-events: none;
+  z-index: 10;
+  box-sizing: border-box;
+  border-radius: 2px;
+}
+
+.inspect-actual-bounding-box.emergency {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.22);
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.5);
+}
+
+.thumbnail-bounding-box {
+  position: absolute;
+  border: 1.5px solid var(--accent-orange, #f97316);
+  background: rgba(249, 115, 22, 0.16);
+  border-radius: 2px;
+  pointer-events: none;
+  box-shadow: 0 0 8px rgba(249, 115, 22, 0.45);
+  box-sizing: border-box;
+  z-index: 5;
+}
+
+.thumbnail-bounding-box.emergency {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.20);
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.5);
 }
 
 .box-tag-large {
   position: absolute;
-  top: -24px;
   left: 0;
-  background-color: var(--status-red);
+  background-color: var(--accent-orange, #f97316);
   color: #FFFFFF;
   font-size: 10px;
   font-weight: 700;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 3px;
+  white-space: nowrap;
+  letter-spacing: 0.3px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
+.box-tag-large.tag-emergency {
+  background-color: #ef4444;
 }
 
 .inspect-meta-grid {
@@ -2813,10 +2853,10 @@
 
 .dedicated-stream-container .stream-viewport-stage {
   position: relative;
+  width: 100%;
+  height: 100%;
   max-width: 100%;
   max-height: 100%;
-  width: auto;
-  height: auto;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2835,7 +2875,7 @@
 .dedicated-stream-media {
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
   display: block;
 }
 
@@ -3014,10 +3054,212 @@
 }
 
 /* ==========================================================================
+   Sidebar Alert Categories Filter Card (Activity-Specific Alert Toggles)
+   ========================================================================== */
+.sidebar-category-filter-card {
+  margin-top: auto;
+  margin-bottom: 8px;
+  width: 100%;
+  padding: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  box-sizing: border-box;
+  overflow: hidden;
+  transition: all 0.2s ease;
+}
+
+.category-filter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.category-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.category-header-title {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: var(--text-primary);
+  text-transform: uppercase;
+}
+
+.category-count-badge {
+  font-size: 8.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: rgba(249, 115, 22, 0.12);
+  color: #ea580c;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+.category-quick-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0 2px 2px 2px;
+}
+
+.category-quick-btn {
+  background: none;
+  border: none;
+  padding: 1px 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: 4px;
+  transition: all 0.15s ease;
+}
+
+.category-quick-btn:hover {
+  color: #f97316;
+  background-color: rgba(249, 115, 22, 0.08);
+}
+
+.category-quick-btn.active {
+  color: #f97316;
+}
+
+.category-quick-sep {
+  font-size: 8px;
+  color: var(--border-color);
+}
+
+.category-list-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-color) transparent;
+}
+
+.category-list-scroll::-webkit-scrollbar {
+  width: 3px;
+}
+
+.category-list-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 3px;
+}
+
+.category-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+
+.category-item-row:hover {
+  border-color: rgba(249, 115, 22, 0.4);
+  background-color: rgba(249, 115, 22, 0.04);
+}
+
+.category-item-row.is-unchecked {
+  opacity: 0.5;
+  background-color: transparent;
+  border-color: var(--border-subtle);
+}
+
+.category-item-row.is-unchecked:hover {
+  opacity: 0.85;
+}
+
+.category-row-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.category-custom-checkbox {
+  width: 14px;
+  height: 14px;
+  border-radius: 3.5px;
+  border: 1.5px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-card);
+  color: #ffffff;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.category-custom-checkbox.checked {
+  background-color: #f97316;
+  border-color: #f97316;
+}
+
+.category-item-row.is-emergency .category-custom-checkbox.checked {
+  background-color: #ef4444;
+  border-color: #ef4444;
+}
+
+.category-emoji {
+  font-size: 11px;
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.category-name {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.category-threat-pill {
+  font-size: 7.5px;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 3px;
+  letter-spacing: 0.2px;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+
+.category-threat-pill.emergency {
+  background-color: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+}
+
+.category-threat-pill.suspicious {
+  background-color: rgba(249, 115, 22, 0.12);
+  color: #ea580c;
+}
+
+/* ==========================================================================
    Sidebar Video File Analyzer Panel (UI Video Input & Surveillance Scanning)
    ========================================================================== */
 .sidebar-video-analyzer-card {
-  margin-top: auto;
+  margin-top: 0;
   margin-bottom: 4px;
   width: 100%;
   padding: 10px;
@@ -3341,8 +3583,10 @@
 }
 
 .video-file-media {
-  object-fit: contain;
-  background-color: #000000;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background-color: transparent;
 }
 
 /* -------------------------------------------------------------

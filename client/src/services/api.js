@@ -8,7 +8,7 @@ export const WS_BASE_URL = API_BASE_URL.replace(/^http/, 'ws');
 
 const client = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 3000,
+  timeout: 12000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -54,10 +54,11 @@ export const apiGetEvents = async () => {
 };
 
 // Frame Detection API (Sends base64 frame string from UI to Node.js backend)
-export const apiDetectFrame = async (base64Image, cameraName) => {
+export const apiDetectFrame = async (base64Image, cameraName, enabledCategories) => {
   try {
     const payload = { image: base64Image };
     if (cameraName) payload.camera_name = cameraName;
+    if (enabledCategories) payload.enabled_categories = enabledCategories;
     const res = await client.post('/api/detect', payload);
     return res.data;
   } catch (err) {
@@ -230,18 +231,28 @@ export const apiGetEmailSettings = async () => {
 
 export const apiSaveEmailSettings = async (settings) => {
   try {
-    const res = await client.post('/api/settings/email', settings);
+    const res = await client.post('/api/settings/email', settings, {
+      timeout: 15000,
+    });
     return res.data;
   } catch (err) {
-    return { error: err.message };
+    if (err.code === 'ECONNABORTED' || err.message?.includes('timeout')) {
+      return { error: 'Request timed out while saving email settings.' };
+    }
+    return { error: err?.response?.data?.error || err.message };
   }
 };
 
 export const apiTestEmailSettings = async (settings) => {
   try {
-    const res = await client.post('/api/settings/email/test', settings);
+    const res = await client.post('/api/settings/email/test', settings, {
+      timeout: 35000, // Allow up to 35s for SMTP TLS handshake and delivery
+    });
     return res.data;
   } catch (err) {
+    if (err.code === 'ECONNABORTED' || err.message?.includes('timeout')) {
+      return { error: 'SMTP connection timed out. Please check your internet connection or verify your Gmail App Password.' };
+    }
     return { error: err?.response?.data?.error || err.message };
   }
 };

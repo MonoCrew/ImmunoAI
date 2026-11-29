@@ -19,9 +19,75 @@ import {
 import { SecurityContext } from './SecurityContextInstance';
 import { formatConfidence } from '../utils/confidenceUtils';
 
+export const ALERT_CATEGORIES = [
+  { key: 'FALLEN', label: 'Fall / Emergency', emoji: '🚑', threat: 'EMERGENCY', desc: 'Medical collapse / lying prone' },
+  { key: 'CROUCHING', label: 'Crouching / Sneak', emoji: '🚨', threat: 'SUSPICIOUS', desc: 'Low crouching / sneak crawl' },
+  { key: 'MASKED', label: 'Face Masked', emoji: '🎭', threat: 'SUSPICIOUS', desc: 'Concealed face / mask / balaclava' },
+  { key: 'HIDING', label: 'Hiding Behind Object', emoji: '🪑', threat: 'SUSPICIOUS', desc: 'Ducking behind furniture / obstacle' },
+  { key: 'CLIMBING', label: 'Climbing / Scaling', emoji: '🧗', threat: 'SUSPICIOUS', desc: 'Hands elevated / wall scaling' },
+  { key: 'LOITERING', label: 'Loitering (>6s)', emoji: '⏱️', threat: 'SUSPICIOUS', desc: 'Lingering in monitored perimeter' },
+  { key: 'RUNNING', label: 'Running / Fleeing', emoji: '🏃', threat: 'SUSPICIOUS', desc: 'High-speed sprint movement' },
+];
+
+export const DEFAULT_ALERT_CATEGORIES = {
+  FALLEN: true,
+  CROUCHING: true,
+  MASKED: true,
+  HIDING: true,
+  CLIMBING: true,
+  LOITERING: true,
+  RUNNING: true,
+};
+
 export const SecurityProvider = ({ children }) => {
-  // Core: Protection Mode (The central check requested by user)
-  const [protectionMode, setProtectionModeState] = useState(false);
+  // Core: Protection Mode (Armed by default so detection and email alerting are immediately active)
+  const [protectionMode, setProtectionModeState] = useState(true);
+
+  // Monitored Alert Activity Categories Filter
+  const [enabledAlertCategories, setEnabledAlertCategories] = useState(() => {
+    try {
+      const saved = localStorage.getItem('immunoai_alert_categories');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return { ...DEFAULT_ALERT_CATEGORIES, ...parsed };
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_ALERT_CATEGORIES;
+  });
+
+  const enabledAlertCategoriesRef = useRef(enabledAlertCategories);
+  useEffect(() => {
+    enabledAlertCategoriesRef.current = enabledAlertCategories;
+  }, [enabledAlertCategories]);
+
+  const toggleAlertCategory = useCallback((categoryKey) => {
+    playClickSound();
+    setEnabledAlertCategories((prev) => {
+      const updated = { ...prev, [categoryKey]: !prev[categoryKey] };
+      try {
+        localStorage.setItem('immunoai_alert_categories', JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+  }, []);
+
+  const setAllAlertCategories = useCallback((enableAll = true) => {
+    playClickSound();
+    const updated = {};
+    Object.keys(DEFAULT_ALERT_CATEGORIES).forEach((k) => {
+      updated[k] = enableAll;
+    });
+    setEnabledAlertCategories(updated);
+    try {
+      localStorage.setItem('immunoai_alert_categories', JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // Active Camera selection
   const [activeCameraId, setActiveCameraId] = useState('cam1');
@@ -579,6 +645,13 @@ export const SecurityProvider = ({ children }) => {
       return;
     }
 
+    // Filter out alerts if the activity category is disabled by user settings
+    const actKey = detection?.activity || 'SUSPICIOUS';
+    if (enabledAlertCategoriesRef.current && enabledAlertCategoriesRef.current[actKey] === false) {
+      console.log(`[Alert Filtered] Activity ${actKey} is disabled by user category settings.`);
+      return;
+    }
+
     // Reset any ongoing timers
     if (autoDismissTimerRef.current) {
       clearTimeout(autoDismissTimerRef.current);
@@ -658,7 +731,7 @@ export const SecurityProvider = ({ children }) => {
         activeStream?.type === 'video_file'
           ? `${actLabel} confirmed in uploaded video: ${activeStream.name}`
           : `${actLabel} confirmed by direct system camera feed.`,
-      box: detection?.box || [30, 20, 35, 60],
+      box: detection?.box || [0, 0, 0, 0],
     };
     setCapturedIntruders((prev) => [newSnapshot, ...prev]);
     refreshSnapshots();
@@ -712,7 +785,20 @@ export const SecurityProvider = ({ children }) => {
     const ws = createAlertWebSocket(
       (data) => {
         if (data.type === 'INTRUDER_DETECTED') {
+          const actKey = data.activity || 'SUSPICIOUS';
+          if (enabledAlertCategoriesRef.current && enabledAlertCategoriesRef.current[actKey] === false) {
+            console.log(`[WebSocket Filtered] Activity ${actKey} is disabled in Alert Categories.`);
+            return;
+          }
           triggerIntruderAlert(data);
+        } else if (data.type === 'SNAPSHOT_CAPTURED') {
+          // Live-update Captured Intruders gallery from single-frame capture without triggering siren
+          if (data.snapshot) {
+            setCapturedIntruders((prev) => {
+              if (prev.some((s) => s.id === data.snapshot.id)) return prev;
+              return [data.snapshot, ...prev];
+            });
+          }
         } else if (data.type === 'ENGINE_CHANGED' && data.active_engine) {
           setActiveEngine(data.active_engine);
         }
@@ -790,6 +876,9 @@ export const SecurityProvider = ({ children }) => {
         restartVideoPlayback,
         videoSnapshotsCount,
         videoPlaybackTrigger,
+        enabledAlertCategories,
+        toggleAlertCategory,
+        setAllAlertCategories,
       }}
     >
       {children}

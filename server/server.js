@@ -70,25 +70,35 @@ function saveEmailConfig(config) {
 }
 
 let lastEmailSentTime = 0;
-const EMAIL_COOLDOWN_MS = 45000; // 45s cooldown to prevent inbox flooding
+const EMAIL_COOLDOWN_MS = 15000; // 15s cooldown to prevent inbox flooding while allowing responsive testing
 
-async function sendSecurityAlertEmail({ activity, activityLabel, threatLevel, cameraName, confidence, snapshotPath, timestamp }) {
+async function sendSecurityAlertEmail({ activity, activityLabel, threatLevel, cameraName, confidence, snapshotPath, imageBuffer, timestamp }) {
+  emailConfig = loadEmailConfig(); // Keep synchronized with latest disk config
+
   if (!emailConfig.alertsEnabled) {
+    console.log('[Email Notice] Alert email skipped: emailConfig.alertsEnabled is false.');
     return { sent: false, reason: 'Email alerts disabled' };
   }
   if (!emailConfig.senderEmail || !emailConfig.appPassword || !emailConfig.recipientEmail) {
+    console.log('[Email Notice] Alert email skipped: Incomplete credentials in email_config.json.');
     return { sent: false, reason: 'Incomplete email credentials' };
   }
 
   const now = Date.now();
   if (now - lastEmailSentTime < EMAIL_COOLDOWN_MS) {
-    console.log(`[Email Cooldown] Skipping email to prevent spam (${Math.ceil((EMAIL_COOLDOWN_MS - (now - lastEmailSentTime)) / 1000)}s remaining).`);
+    const remaining = Math.ceil((EMAIL_COOLDOWN_MS - (now - lastEmailSentTime)) / 1000);
+    console.log(`[Email Cooldown] Skipping email to prevent spam (${remaining}s remaining).`);
     return { sent: false, reason: 'Cooldown active' };
   }
+  // Reserve timestamp immediately to prevent concurrent race-condition dispatches
+  lastEmailSentTime = now;
 
-  const isEmergency = threatLevel === 'EMERGENCY';
-  const subjectPrefix = isEmergency ? '🚨 [CRITICAL EMERGENCY]' : '⚠️ [SUSPICIOUS ACTIVITY]';
-  const subject = `${subjectPrefix} ${activityLabel || activity} - ImmunoAI Perimeter Defense`;
+  const isEmergency = threatLevel === 'EMERGENCY' || activity === 'FALLEN';
+  const subjectPrefix = isEmergency ? '🚨 [CRITICAL EMERGENCY]' : '🚨 [INTRUDER ALERT]';
+  const cleanCameraName = (cameraName || 'Attached System Camera').replace(/^Video:\s*/i, '');
+  const alertTimeStr = timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  // Dynamic subject line prevents Gmail from bundling different alerts into a single collapsed thread
+  const subject = `${subjectPrefix} ${activityLabel || activity} (${cleanCameraName}) • ${alertTimeStr}`;
 
   const transporter = nodemailer.createTransport({
     service: 'gmail',
@@ -96,21 +106,63 @@ async function sendSecurityAlertEmail({ activity, activityLabel, threatLevel, ca
       user: emailConfig.senderEmail,
       pass: emailConfig.appPassword,
     },
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 20000,
   });
 
   const attachments = [];
   let imageCidHtml = '';
-  if (snapshotPath && fs.existsSync(snapshotPath)) {
+
+  // Priority 1: Direct in-memory buffer (100% reliable, zero disk latency)
+  let targetBuffer = imageBuffer && Buffer.isBuffer(imageBuffer) && imageBuffer.length > 0 ? imageBuffer : null;
+
+  // Priority 2: Read from specified snapshot disk path
+  if (!targetBuffer && snapshotPath && fs.existsSync(snapshotPath)) {
+    try {
+      const readBuf = fs.readFileSync(snapshotPath);
+      if (readBuf.length > 0) targetBuffer = readBuf;
+    } catch (e) {
+      console.warn('[Email Image] Read notice:', e.message);
+    }
+  }
+
+  // Priority 3: Fallback to latest_stream_frame.jpg
+  if (!targetBuffer) {
+    const fallbackPath = path.join(SNAPSHOTS_DIR, 'latest_stream_frame.jpg');
+    if (fs.existsSync(fallbackPath)) {
+      try {
+        const fbBuf = fs.readFileSync(fallbackPath);
+        if (fbBuf.length > 0) targetBuffer = fbBuf;
+      } catch {}
+    }
+  }
+
+  // Unique CID per alert email prevents Gmail GoogleImageProxy from caching or dropping images
+  const cidName = `intruder_snapshot_${now}`;
+  const attachFilename = `intruder_${now}.jpg`;
+
+  if (targetBuffer && targetBuffer.length > 0) {
     attachments.push({
-      filename: path.basename(snapshotPath),
-      path: snapshotPath,
-      cid: 'intruder_snapshot',
+      filename: attachFilename,
+      content: targetBuffer,
+      cid: cidName,
+      contentType: 'image/jpeg',
     });
+
     imageCidHtml = `
-      <div style="margin: 20px 0; text-align: center;">
-        <img src="cid:intruder_snapshot" alt="Intruder Snapshot" style="max-width: 100%; width: 560px; border-radius: 12px; border: 1.5px solid ${isEmergency ? '#ef4444' : '#f97316'}; box-shadow: 0 10px 30px rgba(0,0,0,0.6);" />
+      <div style="margin: 22px 0; text-align: center;">
+        <div style="display: inline-block; max-width: 100%; border-radius: 12px; overflow: hidden; border: 2px solid ${isEmergency ? '#ef4444' : '#f97316'}; box-shadow: 0 12px 36px rgba(0,0,0,0.7);">
+          <img src="cid:${cidName}" alt="Captured Intruder Snapshot" style="display: block; width: 100%; max-width: 560px; height: auto;" />
+        </div>
+        <div style="margin-top: 8px; font-size: 11.5px; color: #94a3b8; letter-spacing: 0.3px;">
+          📸 Real-time forensic snapshot captured at threat confirmation (${(targetBuffer.length / 1024).toFixed(1)} KB)
+        </div>
       </div>
     `;
+    console.log(`📸 [Email Image Attached] Captured frame attached (${(targetBuffer.length / 1024).toFixed(1)} KB, CID: ${cidName})`);
+  } else {
+    console.error('❌ [Email Image Error] No valid image buffer or file found to attach!');
   }
 
   const htmlContent = `
@@ -184,6 +236,7 @@ async function sendSecurityAlertEmail({ activity, activityLabel, threatLevel, ca
     console.log(`\n📧 [EMAIL DISPATCHED] Alert sent to ${emailConfig.recipientEmail} (MsgId: ${info.messageId})!\n`);
     return { sent: true, messageId: info.messageId };
   } catch (err) {
+    lastEmailSentTime = 0; // Reset cooldown so retry is possible
     console.error('[Email Dispatch Error]', err.message);
     return { sent: false, error: err.message };
   }
@@ -204,41 +257,53 @@ async function sendTestEmail(testConfig) {
       user: sender,
       pass: pass,
     },
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 20000,
   });
 
-  await transporter.verify();
-
-  await transporter.sendMail({
-    from: `"ImmunoAI Security" <${sender}>`,
-    to: recipient,
-    subject: '🧪 ImmunoAI Security — Test Email Alert',
-    html: `
-      <div style="font-family: -apple-system, sans-serif; background-color: #121316; color: #ffffff; padding: 24px; border-radius: 12px; max-width: 500px; margin: 20px auto; border: 1px solid #2a2e39;">
-        <h2 style="color: #22c55e; margin-top: 0;">✅ Gmail App Password Connected!</h2>
-        <p style="font-size: 14px; color: #cbd5e1; line-height: 1.5;">
-          Your Gmail App Password has been successfully verified by ImmunoAI.
-        </p>
-        <p style="font-size: 13px; color: #94a3b8; line-height: 1.5;">
-          You will now automatically receive instant photo snapshot alerts whenever <strong>suspicious activities (crouching, loitering, climbing, running)</strong> or <strong>medical emergencies (person fallen)</strong> are detected.
-        </p>
-        <hr style="border: 0; border-top: 1px solid #232730; margin: 18px 0;" />
-        <small style="color: #64748b;">ImmunoAI Automated Intruder Defense System</small>
-      </div>
-    `,
-  });
+  try {
+    await transporter.sendMail({
+      from: `"ImmunoAI Security" <${sender}>`,
+      to: recipient,
+      subject: '🧪 ImmunoAI Security — Test Email Alert',
+      html: `
+        <div style="font-family: -apple-system, sans-serif; background-color: #121316; color: #ffffff; padding: 24px; border-radius: 12px; max-width: 500px; margin: 20px auto; border: 1px solid #2a2e39;">
+          <h2 style="color: #22c55e; margin-top: 0;">✅ Gmail App Password Connected!</h2>
+          <p style="font-size: 14px; color: #cbd5e1; line-height: 1.5;">
+            Your Gmail App Password has been successfully verified by ImmunoAI.
+          </p>
+          <p style="font-size: 13px; color: #94a3b8; line-height: 1.5;">
+            You will now automatically receive instant photo snapshot alerts whenever <strong>suspicious activities (crouching, loitering, climbing, running)</strong> or <strong>medical emergencies (person fallen)</strong> are detected.
+          </p>
+          <hr style="border: 0; border-top: 1px solid #232730; margin: 18px 0;" />
+          <small style="color: #64748b;">ImmunoAI Automated Intruder Defense System</small>
+        </div>
+      `,
+    });
+  } catch (err) {
+    console.error('[SMTP Send Error]', err.message);
+    if (err.message && (err.message.includes('EAUTH') || err.message.includes('535') || err.message.includes('Username and Password not accepted'))) {
+      throw new Error('Gmail authentication failed. Please check that your 16-character Google App Password is correct.');
+    }
+    throw err;
+  }
 
   return { success: true, message: `Test email sent successfully to ${recipient}!` };
 }
 
 // Global System State
-let protectionMode = false; // Kept OFF / Standby by default
-const confidenceThreshold = 0.50; // Standard 50% decision boundary for BCEWithLogitsLoss
+let protectionMode = true; // Kept ARMED by default for instant surveillance detection
+const confidenceThreshold = 0.20; // 20% sensitive surveillance decision boundary for small/distant targets
 
-// 3 Continuous Frames & 5s Cooldown State Tracking (Faster Prediction)
-let consecutiveIntruderFrames = 0;
-let cooldownUntil = 0;
-const REQUIRED_CONSECUTIVE_FRAMES = 3; // Reduced to 3 frames for faster intruder detection (~1.8s)
+// Per-stream 3 Continuous Frames & 5s Cooldown State Tracking
+const consecutiveFramesMap = new Map();
+const cooldownMap = new Map();
+const lastSnapshotMap = new Map();
+
+const REQUIRED_CONSECUTIVE_FRAMES = 3; // 3 frames confirmation required to trigger full security alert
 const COOLDOWN_DURATION_MS = 5000; // 5 seconds cooldown (matches 5-second auto-acknowledge window)
+const SNAPSHOT_THROTTLE_MS = 1500; // Min 1.5s interval between continuous snapshots to prevent disk flooding, while instantly capturing any single frame!
 
 // Real incidents gallery (starts 100% empty; filled ONLY by live camera captures)
 const incidents = [];
@@ -381,8 +446,17 @@ function getChronologicalSnapshots(req) {
         timestampMs = Math.round(stats.mtimeMs);
       }
 
-      // Check if we have live detection metadata in memory
+      // Check if we have disk metadata json or live memory record
+      const metaPath = path.join(SNAPSHOTS_DIR, `snap_${timestampMs}.json`);
+      let diskMeta = null;
+      if (fs.existsSync(metaPath)) {
+        try {
+          diskMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        } catch {}
+      }
+
       const memInc = memoryIncidentMap.get(`snap-${timestampMs}`);
+      const inc = diskMeta || memInc;
 
       const dateObj = new Date(timestampMs);
       const now = new Date();
@@ -406,16 +480,16 @@ function getChronologicalSnapshots(req) {
       snapshotItems.push({
         id: `snap-${timestampMs}`,
         timestampMs,
-        timestamp: timestampFormatted,
-        camera: memInc?.camera || 'Attached System Camera',
-        confidence: memInc?.confidence || '96.2%',
-        threatLevel: memInc?.threatLevel || 'Intruder Confirmed',
-        activity: memInc?.activity || 'SUSPICIOUS',
-        activityLabel: memInc?.activityLabel || (memInc?.threatLevel === 'Emergency Threat' ? '🚑 Fall Detected' : '🚨 Suspicious Activity'),
+        timestamp: inc?.timestamp || timestampFormatted,
+        camera: inc?.camera || 'Attached System Camera',
+        confidence: inc?.confidence || '96.2%',
+        threatLevel: inc?.threatLevel || 'Intruder Confirmed',
+        activity: inc?.activity || 'SUSPICIOUS',
+        activityLabel: inc?.activityLabel || (inc?.threatLevel === 'Emergency Threat' ? '🚑 Fall Detected' : '🚨 Suspicious Activity'),
         image: `${baseUrl}/snapshots/${file}`,
         filename: file,
-        details: memInc?.details || 'Intruder confirmed after 3 continuous frames.',
-        box: memInc?.box || [30, 20, 35, 60],
+        details: inc?.details || 'Intruder confirmed after continuous surveillance detection.',
+        box: inc?.box || [0, 0, 0, 0],
       });
     }
 
@@ -499,7 +573,7 @@ app.get('/api/stream/proxy-snapshot', async (req, res) => {
 
 // Detection endpoint: UI sends base64 frame string here
 app.post('/api/detect', async (req, res) => {
-  const { image, camera_name } = req.body;
+  const { image, camera_name, enabled_categories } = req.body;
 
   if (!image) {
     return res.status(400).json({ error: 'No image base64 string provided' });
@@ -515,10 +589,10 @@ app.post('/api/detect', async (req, res) => {
   }
 
   try {
-    // Save latest camera frame to disk for instant inspection & verification
+    // Asynchronously save latest camera frame without blocking Node event loop
     try {
       const cleanBase64 = image.includes(',') ? image.split(',')[1] : image;
-      fs.writeFileSync(path.join(SNAPSHOTS_DIR, 'latest_stream_frame.jpg'), Buffer.from(cleanBase64, 'base64'));
+      fs.writeFile(path.join(SNAPSHOTS_DIR, 'latest_stream_frame.jpg'), Buffer.from(cleanBase64, 'base64'), () => {});
     } catch {
       // Ignore disk sync glitch
     }
@@ -540,45 +614,117 @@ app.post('/api/detect', async (req, res) => {
 
     const result = await pyResponse.json();
 
+    const streamKey = camera_name || 'default';
     const now = Date.now();
+    const cooldownUntil = cooldownMap.get(streamKey) || 0;
     const isInCooldown = now < cooldownUntil;
     let alertTriggered = false;
     let newIncident = null;
 
-    // Temporal Smoothing: Intruder must persist across 5 CONTINUOUS frames
-    if (result.is_intruder) {
+    const activityKey = result.activity || 'SUSPICIOUS';
+    const isCategoryEnabled = !enabled_categories || (
+      Array.isArray(enabled_categories)
+        ? enabled_categories.includes(activityKey)
+        : enabled_categories[activityKey] !== false
+    );
+
+    // Check if detected person falls into an active alerting category
+    if (result.is_intruder && isCategoryEnabled) {
+      // 1. SINGLE-FRAME SNAPSHOT CAPTURE:
+      // When a person crouches, loiters, falls, or triggers any alerting category,
+      // take a snapshot and save it immediately even on a single frame!
+      const lastSnapshotSavedTime = lastSnapshotMap.get(streamKey) || 0;
+      if (now - lastSnapshotSavedTime >= SNAPSHOT_THROTTLE_MS) {
+        lastSnapshotMap.set(streamKey, now);
+
+        const timestampStr = `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+        const snapshotFilename = `snap_${now}.jpg`;
+
+        // Save actual intruder snapshot from this single positive frame
+        try {
+          const cleanBase64 = image.includes(',') ? image.split(',')[1] : image;
+          fs.writeFileSync(path.join(SNAPSHOTS_DIR, snapshotFilename), Buffer.from(cleanBase64, 'base64'));
+        } catch (saveErr) {
+          console.error('[Snapshot Save Error]', saveErr);
+        }
+
+        const imageUrl = `http://localhost:${PORT}/snapshots/${snapshotFilename}`;
+
+        const rawConf = parseFloat(result.confidence);
+        const safeConfidence = !isNaN(rawConf) && isFinite(rawConf)
+          ? (rawConf <= 1.0 && rawConf > 0 ? Math.round(rawConf * 100) : Math.round(rawConf))
+          : 96;
+
+        const isEmergency = result.threat_level === 'EMERGENCY';
+        const threatTag = isEmergency ? 'Emergency Threat' : 'Suspicious Intruder';
+
+        newIncident = {
+          id: `snap-${now}`,
+          timestamp: timestampStr,
+          camera: camera_name || 'Attached System Camera',
+          confidence: `${safeConfidence}%`,
+          confidenceValue: safeConfidence,
+          activity: result.activity || 'INTRUDER',
+          activityLabel: result.activity_label || (isEmergency ? '🚑 Fall Detected' : '🚨 Suspicious Intruder'),
+          threatLevel: threatTag,
+          image: imageUrl,
+          details: `${result.activity_label || 'Suspicious Activity'} confirmed (${safeConfidence}% confidence).`,
+          box: result.box || [0, 0, 0, 0],
+        };
+
+        incidents.unshift(newIncident);
+
+        // Save snapshot metadata to disk alongside image
+        const metaFilename = `snap_${now}.json`;
+        try {
+          fs.writeFileSync(path.join(SNAPSHOTS_DIR, metaFilename), JSON.stringify(newIncident, null, 2));
+        } catch (metaErr) {
+          console.error('[Snapshot Meta Save Error]', metaErr);
+        }
+
+        console.log(`📸 [Snapshot Saved - ${streamKey}] Single-frame capture: ${result.activity} (${safeConfidence}%) saved to disk.`);
+
+        // Broadcast snapshot capture immediately to React gallery
+        broadcast({
+          type: 'SNAPSHOT_CAPTURED',
+          snapshot: newIncident,
+        });
+      }
+
+      // 2. ALERT CONFIRMATION:
+      // Only send alert when three continuous frames confirm that it's suspicious / emergency
       if (!isInCooldown) {
-        consecutiveIntruderFrames += 1;
-        console.log(`[Detection] 👤 Positive Frame: ${consecutiveIntruderFrames}/${REQUIRED_CONSECUTIVE_FRAMES} (Confidence: ${result.confidence}%)`);
+        let currentFrames = (consecutiveFramesMap.get(streamKey) || 0) + 1;
+        consecutiveFramesMap.set(streamKey, currentFrames);
+        console.log(`[Detection - ${streamKey}] 👤 Positive Frame: ${currentFrames}/${REQUIRED_CONSECUTIVE_FRAMES} (Activity: ${activityKey}, Confidence: ${result.confidence}%)`);
 
-        // Trigger Intruder Incident ONLY when continuous frames threshold is reached
-        if (consecutiveIntruderFrames >= REQUIRED_CONSECUTIVE_FRAMES) {
+        // Trigger Full Intruder Alert ONLY when 3 continuous frames threshold is reached
+        if (currentFrames >= REQUIRED_CONSECUTIVE_FRAMES) {
           alertTriggered = true;
-          cooldownUntil = now + COOLDOWN_DURATION_MS; // Start cooldown
-          consecutiveIntruderFrames = 0; // Reset counter after confirmation
-
-          const timestampStr = `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-          const snapshotFilename = `snap_${now}.jpg`;
-
-          // Save actual intruder snapshot from the verified frame
-          try {
-            const cleanBase64 = image.includes(',') ? image.split(',')[1] : image;
-            fs.writeFileSync(path.join(SNAPSHOTS_DIR, snapshotFilename), Buffer.from(cleanBase64, 'base64'));
-          } catch (saveErr) {
-            console.error('[Snapshot Save Error]', saveErr);
-          }
-
-          const imageUrl = `http://localhost:${PORT}/snapshots/${snapshotFilename}`;
+          cooldownMap.set(streamKey, now + COOLDOWN_DURATION_MS); // Start cooldown
+          consecutiveFramesMap.set(streamKey, 0); // Reset counter after confirmation
 
           const rawConf = parseFloat(result.confidence);
           const safeConfidence = !isNaN(rawConf) && isFinite(rawConf)
             ? (rawConf <= 1.0 && rawConf > 0 ? Math.round(rawConf * 100) : Math.round(rawConf))
             : 96;
-
           const isEmergency = result.threat_level === 'EMERGENCY';
           const threatTag = isEmergency ? 'Emergency Threat' : 'Suspicious Intruder';
+          const timestampStr = `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 
-          newIncident = {
+          // 1. Synchronously save the exact confirmed intruder frame to guarantee it exists on disk
+          const cleanBase64 = image.includes(',') ? image.split(',')[1] : image;
+          const confirmedFrameBuffer = Buffer.from(cleanBase64, 'base64');
+          const confirmedSnapshotFilename = `snap_${now}.jpg`;
+          const confirmedDiskPath = path.join(SNAPSHOTS_DIR, confirmedSnapshotFilename);
+
+          try {
+            fs.writeFileSync(confirmedDiskPath, confirmedFrameBuffer);
+          } catch (writeErr) {
+            console.error('[Confirmed Snapshot Save Error]', writeErr);
+          }
+
+          const alertIncident = {
             id: `snap-${now}`,
             timestamp: timestampStr,
             camera: camera_name || 'Attached System Camera',
@@ -587,58 +733,69 @@ app.post('/api/detect', async (req, res) => {
             activity: result.activity || 'INTRUDER',
             activityLabel: result.activity_label || (isEmergency ? '🚑 Fall Detected' : '🚨 Suspicious Intruder'),
             threatLevel: threatTag,
-            image: imageUrl,
+            image: `http://localhost:${PORT}/snapshots/${confirmedSnapshotFilename}`,
             details: `${result.activity_label || 'Suspicious Activity'} confirmed (${safeConfidence}% confidence).`,
-            box: result.box || [30, 20, 35, 60],
+            box: result.box || [0, 0, 0, 0],
           };
 
-          incidents.unshift(newIncident);
+          incidents.unshift(alertIncident);
+          try {
+            fs.writeFileSync(path.join(SNAPSHOTS_DIR, `snap_${now}.json`), JSON.stringify(alertIncident, null, 2));
+          } catch (metaErr) {
+            console.error('[Alert Metadata Save Error]', metaErr);
+          }
 
-          // Dispatch email alert with snapshot for suspicious activity / emergencies
-          const snapshotDiskPath = path.join(SNAPSHOTS_DIR, snapshotFilename);
+          // 2. Dispatch security alert email passing the direct in-memory buffer (100% guaranteed delivery)
           sendSecurityAlertEmail({
-            activity: result.activity || 'SUSPICIOUS_ACTIVITY',
-            activityLabel: result.activity_label || (isEmergency ? '🚑 Medical Emergency: Fall Detected' : '🚨 Suspicious Activity Detected'),
-            threatLevel: result.threat_level || (isEmergency ? 'EMERGENCY' : 'SUSPICIOUS'),
+            activity: result.activity || (isEmergency ? 'MEDICAL_EMERGENCY' : 'SUSPICIOUS_INTRUDER'),
+            activityLabel: result.activity_label || (isEmergency ? '🚑 Medical Emergency: Fall Detected' : '🚨 Suspicious Intruder Confirmed'),
+            threatLevel: threatTag,
             cameraName: camera_name || 'Attached System Camera',
             confidence: safeConfidence,
-            snapshotPath: snapshotDiskPath,
+            imageBuffer: confirmedFrameBuffer,
+            snapshotPath: confirmedDiskPath,
             timestamp: timestampStr,
           }).catch((e) => console.error('[Email Dispatch Notice]', e?.message));
 
-          // Broadcast alert to React dashboard via WebSocket
+          // Broadcast alert to React dashboard via WebSocket (triggers siren, flashing banner, etc.)
           broadcast({
             type: 'INTRUDER_DETECTED',
-            id: newIncident.id,
+            id: alertIncident.id,
             confidence: safeConfidence,
-            box: newIncident.box,
-            imageUrl: newIncident.image,
+            box: alertIncident.box,
+            imageUrl: alertIncident.image,
             activity: result.activity,
             activityLabel: result.activity_label,
-            threatLevel: newIncident.threatLevel,
+            threatLevel: alertIncident.threatLevel,
             timestamp: timestampStr,
             message: `${result.activity_label || '🚨 Threat Detected'} (${safeConfidence}%)`,
           });
 
-          console.log(`\n🚨 [ALERT BROADCAST] INTRUDER CONFIRMED (Activity: ${result.activity || 'SUSPICIOUS'}, ${safeConfidence}%)!`);
-          console.log(`⏱️ [COOLDOWN] Snapshot cooldown active for next 5 seconds.\n`);
+          console.log(`\n🚨 [ALERT BROADCAST - ${streamKey}] INTRUDER CONFIRMED (Activity: ${result.activity || 'SUSPICIOUS'}, ${safeConfidence}%)!`);
+          console.log(`⏱️ [COOLDOWN - ${streamKey}] Alert cooldown active for next 5 seconds.\n`);
         }
       } else {
         const remainingSec = Math.ceil((cooldownUntil - now) / 1000);
-        console.log(`[Cooldown Active] Intruder detected, but snapshot paused (${remainingSec}s left).`);
+        console.log(`[Cooldown Active - ${streamKey}] Activity detected, but alert paused (${remainingSec}s left).`);
       }
     } else {
-      // If a frame is normal, reset continuous counter to eliminate false flickers
-      if (consecutiveIntruderFrames > 0) {
-        console.log(`[Detection] ✅ Normal behavior detected. Reset counter (was ${consecutiveIntruderFrames}/${REQUIRED_CONSECUTIVE_FRAMES})`);
+      // If a frame is normal or category is disabled, reset continuous counter to eliminate false flickers
+      if (result.is_intruder && !isCategoryEnabled) {
+        result.is_intruder = false;
+        result.is_filtered = true;
       }
-      consecutiveIntruderFrames = 0;
+      const prevCount = consecutiveFramesMap.get(streamKey) || 0;
+      if (prevCount > 0) {
+        console.log(`[Detection - ${streamKey}] ✅ Normal or category-filtered behavior. Reset counter (was ${prevCount}/${REQUIRED_CONSECUTIVE_FRAMES})`);
+      }
+      consecutiveFramesMap.set(streamKey, 0);
     }
 
+    const currentConsecutive = consecutiveFramesMap.get(streamKey) || 0;
     return res.json({
       success: true,
       ...result,
-      consecutive_frames: consecutiveIntruderFrames,
+      consecutive_frames: currentConsecutive,
       required_frames: REQUIRED_CONSECUTIVE_FRAMES,
       alert_triggered: alertTriggered,
       in_cooldown: isInCooldown,

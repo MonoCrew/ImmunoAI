@@ -12,6 +12,20 @@ import {
 import { useSecurity } from '../context/useSecurity';
 import { formatConfidence } from '../utils/confidenceUtils';
 
+const parseBox = (b) => {
+  if (!b) return null;
+  const x = Array.isArray(b) ? b[0] : (b.x ?? 0);
+  const y = Array.isArray(b) ? b[1] : (b.y ?? 0);
+  const w = Array.isArray(b) ? b[2] : (b.w ?? 0);
+  const h = Array.isArray(b) ? b[3] : (b.h ?? 0);
+  if (w <= 0 || h <= 0) return null;
+  const clX = Math.max(0, Math.min(100, x));
+  const clY = Math.max(0, Math.min(100, y));
+  const clW = Math.max(1, Math.min(100 - clX, w));
+  const clH = Math.max(1, Math.min(100 - clY, h));
+  return { x: clX, y: clY, w: clW, h: clH };
+};
+
 export const CapturedIntruders = () => {
   const { capturedIntruders, refreshSnapshots, backendStatus } = useSecurity();
   const [selectedSnapshot, setSelectedSnapshot] = useState(null);
@@ -95,6 +109,24 @@ export const CapturedIntruders = () => {
                     }}
                   />
 
+                  {/* Target Bounding Box Overlay on Thumbnail */}
+                  {(() => {
+                    const box = parseBox(item.box);
+                    if (!box) return null;
+                    const isEmergency = item.threatLevel === 'EMERGENCY' || item.activity === 'FALLEN';
+                    return (
+                      <div
+                        className={`thumbnail-bounding-box ${isEmergency ? 'emergency' : ''}`}
+                        style={{
+                          left: `${box.x}%`,
+                          top: `${box.y}%`,
+                          width: `${box.w}%`,
+                          height: `${box.h}%`,
+                        }}
+                      />
+                    );
+                  })()}
+
                   {/* AI Detection Pill Overlay */}
                   <div className="snapshot-ai-badge">
                     <span className="ai-dot-pulse"></span>
@@ -147,15 +179,35 @@ export const CapturedIntruders = () => {
             <div className="modal-body inspect-modal-body">
               {/* Big Snapshot Frame */}
               <div className="inspect-image-wrapper">
-                <img
-                  src={selectedSnapshot.image}
-                  alt="Captured Intruder Full Resolution"
-                  className="inspect-big-img"
-                />
-                <div className="inspect-bounding-box-mock">
-                  <span className="box-tag-large">
-                    {selectedSnapshot.activityLabel || 'TARGET: INTRUDER'} ({formatConfidence(selectedSnapshot.confidence, 96)}%)
-                  </span>
+                <div className="inspect-image-inner">
+                  <img
+                    src={selectedSnapshot.image}
+                    alt="Captured Intruder Full Resolution"
+                    className="inspect-big-img"
+                  />
+                  {(() => {
+                    const box = parseBox(selectedSnapshot.box);
+                    if (!box) return null;
+                    const isEmergency = selectedSnapshot.threatLevel === 'EMERGENCY' || selectedSnapshot.activity === 'FALLEN';
+                    return (
+                      <div
+                        className={`inspect-actual-bounding-box ${isEmergency ? 'emergency' : ''}`}
+                        style={{
+                          left: `${box.x}%`,
+                          top: `${box.y}%`,
+                          width: `${box.w}%`,
+                          height: `${box.h}%`,
+                        }}
+                      >
+                        <span
+                          className={`box-tag-large ${isEmergency ? 'tag-emergency' : ''}`}
+                          style={{ top: box.y < 8 ? '4px' : '-24px' }}
+                        >
+                          {selectedSnapshot.activityLabel || selectedSnapshot.activity || 'TARGET: INTRUDER'} ({formatConfidence(selectedSnapshot.confidence, 96)}%)
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 

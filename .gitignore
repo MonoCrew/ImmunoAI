@@ -157,4 +157,5 @@ server/snapshots/*.jpg
 server/weights/*.pth
 !server/weights/.gitkeep
 
-
+snapshots
+server/snapshots/*.json
