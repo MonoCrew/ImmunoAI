@@ -6,9 +6,11 @@ import {
   ShieldAlert,
   AlertTriangle,
   Play,
+  Film,
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
 import { apiDetectFrame } from '../services/api';
+import { formatConfidence } from '../utils/confidenceUtils';
 
 export const LiveStreamPlayer = () => {
   const {
@@ -26,6 +28,8 @@ export const LiveStreamPlayer = () => {
     cameraError,
     isCameraInitializing,
     startSystemCamera,
+    videoPlaybackTrigger,
+    setIsVideoPlaying,
   } = useSecurity();
 
   const [remoteStreamError, setRemoteStreamError] = useState(false);
@@ -33,9 +37,24 @@ export const LiveStreamPlayer = () => {
 
   const containerRef = useRef(null);
   const videoRef = useRef(null);
+  const videoFileRef = useRef(null);
   const remoteVideoRef = useRef(null);
   const remoteImgRef = useRef(null);
   const canvasRef = useRef(null);
+
+  // Synchronize playback trigger from sidebar controls
+  useEffect(() => {
+    if (!videoPlaybackTrigger || !videoFileRef.current) return;
+    const { action } = videoPlaybackTrigger;
+    if (action === 'play') {
+      videoFileRef.current.play().catch(() => {});
+    } else if (action === 'pause') {
+      videoFileRef.current.pause();
+    } else if (action === 'restart') {
+      videoFileRef.current.currentTime = 0;
+      videoFileRef.current.play().catch(() => {});
+    }
+  }, [videoPlaybackTrigger]);
 
   // Guarantee that whenever systemCameraStream changes, videoRef has srcObject attached and plays
   useEffect(() => {
@@ -62,14 +81,19 @@ export const LiveStreamPlayer = () => {
       if (isSending) return;
       try {
         const video = videoRef.current;
+        const videoFile = videoFileRef.current;
         const canvas = canvasRef.current;
         if (!canvas) return;
 
         const ctx = canvas.getContext('2d');
         let sourceEl = null;
         const isRemote = activeStream?.type === 'remote';
+        const isVideoFile = activeStream?.type === 'video_file';
 
-        if (isRemote) {
+        if (isVideoFile && videoFile && videoFile.readyState >= 2) {
+          if (videoFile.paused) return; // Do not scan paused frames
+          sourceEl = videoFile;
+        } else if (isRemote) {
           sourceEl = remoteVideoRef.current || remoteImgRef.current;
         } else if (hasCameraAccess && video && video.readyState >= 2) {
           sourceEl = video;
@@ -82,7 +106,8 @@ export const LiveStreamPlayer = () => {
           if (h && canvas.height !== h) canvas.height = h;
           ctx.drawImage(sourceEl, 0, 0, canvas.width, canvas.height);
         } else {
-          // Fallback test frame if hardware/remote camera is not yet ready
+          // If in video file mode but not ready yet, skip sending dummy frame
+          if (isVideoFile) return;
           ctx.fillStyle = '#121418';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.fillStyle = '#64748b';
@@ -115,7 +140,8 @@ export const LiveStreamPlayer = () => {
         if (!base64Image) return;
 
         isSending = true;
-        const res = await apiDetectFrame(base64Image);
+        const camName = isVideoFile ? `Video: ${activeStream?.name || 'Uploaded Video'}` : undefined;
+        const res = await apiDetectFrame(base64Image, camName);
 
         // Update Sidebar Live Monitor & Log to Browser Console
         if (res) {
@@ -126,8 +152,8 @@ export const LiveStreamPlayer = () => {
               y: res.box[1],
               w: res.box[2],
               h: res.box[3],
-              label: (res.consecutive_frames ?? 0) >= 3 ? 'INTRUDER' : (res.engine === 'yolo' ? 'TARGET ACQUIRED' : 'ANALYZING'),
-              confidence: res.confidence,
+              label: (res.consecutive_frames ?? 0) >= 3 ? 'INTRUDER' : 'TARGET ACQUIRED',
+              confidence: formatConfidence(res.confidence, 96),
               isConfirmed: (res.consecutive_frames ?? 0) >= 3,
               frames: res.consecutive_frames ?? 0,
             });
@@ -136,13 +162,13 @@ export const LiveStreamPlayer = () => {
           }
 
           console.log(
-            `%c[ImmunoAI DL]%c [${(res.engine || 'yolo').toUpperCase()}] Conf: ${(res.confidence ?? 0)}% | Logit: ${res.logit ?? 'N/A'} | Frames: ${res.consecutive_frames ?? 0}/3 | Latency: ${res.inference_ms ?? 0}ms`,
+            `%c[ImmunoAI YOLO11]%c [${isVideoFile ? 'VIDEO' : 'LIVE'}] Conf: ${(res.confidence ?? 0)}% | Logit: ${res.logit ?? 'N/A'} | Frames: ${res.consecutive_frames ?? 0}/3 | Latency: ${res.inference_ms ?? 0}ms`,
             'color: #f97316; font-weight: bold;',
             'color: #22c55e; font-weight: 500;'
           );
         }
 
-        // Fail-safe immediate alert trigger if confirmed by 3 continuous frames
+        // Fail-safe immediate alert trigger if confirmed by continuous frames
         if (res?.alert_triggered && res?.new_incident) {
           triggerIntruderAlert(res.new_incident);
         }
@@ -151,10 +177,10 @@ export const LiveStreamPlayer = () => {
       } finally {
         isSending = false;
       }
-    }, 500); // 500ms (~2 FPS): 3 continuous frames = 1.5s fast detection window!
+    }, 450); // ~2.2 FPS for rapid responsive detection
 
     return () => clearInterval(interval);
-  }, [protectionMode, hasCameraAccess, triggerIntruderAlert]);
+  }, [protectionMode, hasCameraAccess, activeStream?.id, activeStream?.type, activeStream?.url, activeStream?.name, triggerIntruderAlert, updateDlTelemetry]);
 
   // Clear live box if protection mode disarmed
   useEffect(() => {
@@ -187,7 +213,7 @@ export const LiveStreamPlayer = () => {
             w: activeAlert.box?.[2] ?? 25,
             h: activeAlert.box?.[3] ?? 50,
             label: 'INTRUDER CONFIRMED',
-            confidence: activeAlert.confidence || '97.2',
+            confidence: formatConfidence(activeAlert.confidence, 96),
             trackingId: activeAlert.id ? String(activeAlert.id).slice(-4) : 'ALERT',
             isConfirmed: true,
           },
@@ -200,7 +226,7 @@ export const LiveStreamPlayer = () => {
             w: liveBox.w,
             h: liveBox.h,
             label: `${liveBox.label} (${liveBox.frames}/3)`,
-            confidence: liveBox.confidence,
+            confidence: formatConfidence(liveBox.confidence, 96),
             trackingId: 'SCAN',
             isConfirmed: liveBox.isConfirmed,
           },
@@ -257,6 +283,27 @@ export const LiveStreamPlayer = () => {
               onPlay={() => setRemoteStreamError(false)}
             />
           )
+        )}
+
+        {/* Uploaded Video File Playback Element */}
+        {activeStream?.type === 'video_file' && (
+          <video
+            ref={videoFileRef}
+            src={activeStream.url}
+            className="stream-media video-file-media"
+            autoPlay
+            loop
+            muted
+            playsInline
+            controls
+            onPlay={() => setIsVideoPlaying(true)}
+            onPause={() => setIsVideoPlaying(false)}
+            onLoadedMetadata={() => {
+              if (videoFileRef.current) {
+                videoFileRef.current.play().catch(() => {});
+              }
+            }}
+          />
         )}
 
         {/* Fallback backdrop while camera is connecting or when camera is offline */}
@@ -360,38 +407,14 @@ export const LiveStreamPlayer = () => {
               </div>
             </div>
           )}
-
-          {/* Active Intruder Alert Banner Overlay with 5s Countdown */}
-          {activeAlert && (
-            <div className="stream-alert-banner">
-              <div className="alert-banner-left">
-                <div className="alert-siren-icon">
-                  <ShieldAlert size={20} />
-                </div>
-                <div>
-                  <h4 className="alert-banner-title">INTRUDER CONFIRMED IN CAMERA FEED</h4>
-                  <p className="alert-banner-sub">
-                    Confidence: <strong>{activeAlert.confidence}%</strong> • Tracked at{' '}
-                    {activeAlert.timestamp} •{' '}
-                    <span className="instream-countdown-text">
-                      Auto-acknowledges in {alertCountdown}s
-                    </span>
-                  </p>
-                </div>
-              </div>
-              <button className="dismiss-alert-btn" onClick={handleDismissAlert} type="button">
-                Acknowledge Threat ({alertCountdown}s)
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Top Bar: Only Live Badge (Clean - FHD, 100%, Wifi, On removed per instructions) */}
         <div className="stream-top-bar">
           <div className="stream-badges-left">
-            <div className="badge-pill live-badge">
+            <div className={`badge-pill ${activeStream?.type === 'video_file' ? 'video-badge' : 'live-badge'}`}>
               <span className="live-dot"></span>
-              <span>Live • {activeStream?.name || 'Attached Camera'}</span>
+              <span>{activeStream?.type === 'video_file' ? `Video • ${activeStream?.name || 'File'}` : `Live • ${activeStream?.name || 'Attached Camera'}`}</span>
             </div>
           </div>
 
@@ -408,12 +431,18 @@ export const LiveStreamPlayer = () => {
         </div>
       </div>
 
-      {/* Stream Bottom Controls: Direct Camera status info */}
+      {/* Stream Bottom Controls: Direct Camera / Video status info */}
       <div className="stream-bottom-controls">
         <div className="stream-camera-status-info">
-          <Camera size={14} className="text-orange" />
+          {activeStream?.type === 'video_file' ? (
+            <Film size={14} className="text-orange" />
+          ) : (
+            <Camera size={14} className="text-orange" />
+          )}
           <span className="camera-status-text">
-            {backendStatus?.online
+            {activeStream?.type === 'video_file'
+              ? `Video Surveillance Mode • ${activeStream?.name || 'Loaded'} • YOLO11 Scanning & Snapshot Archive Active`
+              : backendStatus?.online
               ? 'Live Camera Stream • Backend Connected (30 FPS)'
               : hasCameraAccess
               ? 'Direct System Camera • Hardware Connected'

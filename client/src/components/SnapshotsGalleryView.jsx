@@ -15,6 +15,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
+import { formatConfidence } from '../utils/confidenceUtils';
 
 export const SnapshotsGalleryView = () => {
   const { capturedIntruders, refreshSnapshots, backendStatus } = useSecurity();
@@ -216,7 +217,7 @@ export const SnapshotsGalleryView = () => {
                     <div className="open-ai-pill">
                       <span className="ai-dot-pulse"></span>
                       <span className="ai-label">INTRUDER</span>
-                      <span className="ai-confidence">{item.confidence}</span>
+                      <span className="ai-confidence">{formatConfidence(item.confidence, 96)}%</span>
                     </div>
 
                     <div className="open-quick-actions">
@@ -294,7 +295,7 @@ export const SnapshotsGalleryView = () => {
                 />
                 <div className="inspect-bounding-box-mock">
                   <span className="box-tag-large">
-                    TARGET: INTRUDER ({selectedSnapshot.confidence})
+                    TARGET: INTRUDER ({formatConfidence(selectedSnapshot.confidence, 96)}%)
                   </span>
                 </div>
               </div>
@@ -309,7 +310,7 @@ export const SnapshotsGalleryView = () => {
                   <div className="inspect-meta-item">
                     <span className="meta-label">Model Confidence</span>
                     <span className="meta-value text-red-bold">
-                      {selectedSnapshot.confidence}
+                      {formatConfidence(selectedSnapshot.confidence, 96)}%
                     </span>
                   </div>
                   <div className="inspect-meta-item">

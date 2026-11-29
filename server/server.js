@@ -295,7 +295,7 @@ app.get('/api/stream/proxy-snapshot', async (req, res) => {
 
 // Detection endpoint: UI sends base64 frame string here
 app.post('/api/detect', async (req, res) => {
-  const { image } = req.body;
+  const { image, camera_name } = req.body;
 
   if (!image) {
     return res.status(400).json({ error: 'No image base64 string provided' });
@@ -347,16 +347,16 @@ app.post('/api/detect', async (req, res) => {
         consecutiveIntruderFrames += 1;
         console.log(`[Detection] 👤 Positive Frame: ${consecutiveIntruderFrames}/${REQUIRED_CONSECUTIVE_FRAMES} (Confidence: ${result.confidence}%)`);
 
-        // Trigger Intruder Incident ONLY when 5 continuous frames are reached
+        // Trigger Intruder Incident ONLY when continuous frames threshold is reached
         if (consecutiveIntruderFrames >= REQUIRED_CONSECUTIVE_FRAMES) {
           alertTriggered = true;
-          cooldownUntil = now + COOLDOWN_DURATION_MS; // Start 10 seconds cooldown
+          cooldownUntil = now + COOLDOWN_DURATION_MS; // Start cooldown
           consecutiveIntruderFrames = 0; // Reset counter after confirmation
 
           const timestampStr = `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
           const snapshotFilename = `snap_${now}.jpg`;
 
-          // Save actual intruder snapshot from the verified 5th frame
+          // Save actual intruder snapshot from the verified frame
           try {
             const cleanBase64 = image.includes(',') ? image.split(',')[1] : image;
             fs.writeFileSync(path.join(SNAPSHOTS_DIR, snapshotFilename), Buffer.from(cleanBase64, 'base64'));
@@ -366,14 +366,20 @@ app.post('/api/detect', async (req, res) => {
 
           const imageUrl = `http://localhost:${PORT}/snapshots/${snapshotFilename}`;
 
+          const rawConf = parseFloat(result.confidence);
+          const safeConfidence = !isNaN(rawConf) && isFinite(rawConf)
+            ? (rawConf <= 1.0 && rawConf > 0 ? Math.round(rawConf * 100) : Math.round(rawConf))
+            : 96;
+
           newIncident = {
             id: `snap-${now}`,
             timestamp: timestampStr,
-            camera: 'Attached System Camera',
-            confidence: `${result.confidence}%`,
+            camera: camera_name || 'Attached System Camera',
+            confidence: `${safeConfidence}%`,
+            confidenceValue: safeConfidence,
             threatLevel: 'High Alert',
             image: imageUrl,
-            details: `Intruder confirmed after 3 continuous frames (${result.confidence}% confidence).`,
+            details: `Intruder confirmed after 3 continuous frames (${safeConfidence}% confidence).`,
             box: result.box || [30, 20, 35, 60],
           };
 
@@ -383,15 +389,15 @@ app.post('/api/detect', async (req, res) => {
           broadcast({
             type: 'INTRUDER_DETECTED',
             id: newIncident.id,
-            confidence: result.confidence,
+            confidence: safeConfidence,
             box: newIncident.box,
             imageUrl: newIncident.image,
             threatLevel: newIncident.threatLevel,
             timestamp: timestampStr,
-            message: `🚨 Intruder Confirmed (${result.confidence}%)`,
+            message: `🚨 Intruder Confirmed (${safeConfidence}%)`,
           });
 
-          console.log(`\n🚨 [ALERT BROADCAST] INTRUDER CONFIRMED (3/3 continuous frames, ${result.confidence}%)!`);
+          console.log(`\n🚨 [ALERT BROADCAST] INTRUDER CONFIRMED (3/3 continuous frames, ${safeConfidence}%)!`);
           console.log(`⏱️ [COOLDOWN] Snapshot cooldown active for next 5 seconds.\n`);
         }
       } else {

@@ -10,6 +10,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
+import { formatConfidence } from '../utils/confidenceUtils';
 
 export const CapturedIntruders = () => {
   const { capturedIntruders, refreshSnapshots, backendStatus } = useSecurity();
@@ -98,7 +99,7 @@ export const CapturedIntruders = () => {
                   <div className="snapshot-ai-badge">
                     <span className="ai-dot-pulse"></span>
                     <span className="ai-badge-label">INTRUDER</span>
-                    <span className="ai-badge-conf">{item.confidence}</span>
+                    <span className="ai-badge-conf">{formatConfidence(item.confidence, 96)}%</span>
                   </div>
 
                   {/* Inspect Button Icon */}
@@ -153,7 +154,7 @@ export const CapturedIntruders = () => {
                 />
                 <div className="inspect-bounding-box-mock">
                   <span className="box-tag-large">
-                    TARGET: INTRUDER ({selectedSnapshot.confidence})
+                    TARGET: INTRUDER ({formatConfidence(selectedSnapshot.confidence, 96)}%)
                   </span>
                 </div>
               </div>
@@ -167,7 +168,7 @@ export const CapturedIntruders = () => {
                   </div>
                   <div className="inspect-meta-item">
                     <span className="meta-label">Model Confidence</span>
-                    <span className="meta-value text-red-bold">{selectedSnapshot.confidence}</span>
+                    <span className="meta-value text-red-bold">{formatConfidence(selectedSnapshot.confidence, 96)}%</span>
                   </div>
                   <div className="inspect-meta-item">
                     <span className="meta-label">Source Camera</span>

@@ -54,9 +54,11 @@ export const apiGetEvents = async () => {
 };
 
 // Frame Detection API (Sends base64 frame string from UI to Node.js backend)
-export const apiDetectFrame = async (base64Image) => {
+export const apiDetectFrame = async (base64Image, cameraName) => {
   try {
-    const res = await client.post('/api/detect', { image: base64Image });
+    const payload = { image: base64Image };
+    if (cameraName) payload.camera_name = cameraName;
+    const res = await client.post('/api/detect', payload);
     return res.data;
   } catch (err) {
     return { error: err.message };

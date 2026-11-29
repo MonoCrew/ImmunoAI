@@ -9,6 +9,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
+import { formatConfidence } from '../utils/confidenceUtils';
 
 // Vector Cartoon Avatars for Anam, Maliha, and Mohsin (Offline SVG, 0 network lag)
 const CartoonAvatar = ({ type }) => {
@@ -189,7 +190,7 @@ export const Header = ({ isDarkMode, onToggleTheme, activeTab = 'dashboard' }) =
                         </div>
                         <div className="notif-meta">
                           <span>{notif.timestamp}</span>
-                          <span className="conf-pill">{notif.confidence}% Confidence</span>
+                          <span className="conf-pill">{formatConfidence(notif.confidence, 96)}% Confidence</span>
                         </div>
                       </div>
                     </div>

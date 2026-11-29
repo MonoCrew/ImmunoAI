@@ -17,6 +17,7 @@ import {
   setMuted
 } from '../services/audioAlert';
 import { SecurityContext } from './SecurityContextInstance';
+import { formatConfidence } from '../utils/confidenceUtils';
 
 export const SecurityProvider = ({ children }) => {
   // Core: Protection Mode (The central check requested by user)
@@ -253,6 +254,141 @@ export const SecurityProvider = ({ children }) => {
 
   const activeStream = streamList.find((s) => s.id === activeStreamId) || streamList[0] || DEFAULT_STREAMS[0];
 
+  // Uploaded Video File Surveillance & Analysis State
+  const [uploadedVideo, setUploadedVideo] = useState(null);
+  const [isVideoPlaying, setIsVideoPlaying] = useState(true);
+  const [videoSnapshotsCount, setVideoSnapshotsCount] = useState(0);
+  const [videoPlaybackTrigger, setVideoPlaybackTrigger] = useState(null);
+
+  const loadVideoFile = useCallback((file) => {
+    if (!file) return null;
+    playClickSound();
+
+    if (uploadedVideo?.url && !uploadedVideo?.isDemo) {
+      try {
+        URL.revokeObjectURL(uploadedVideo.url);
+      } catch {
+        // ignore
+      }
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    const videoStreamObj = {
+      id: 'uploaded_video_stream',
+      name: file.name,
+      type: 'video_file',
+      url: objectUrl,
+      size: file.size,
+      location: 'Uploaded Local Video',
+      isUploaded: true,
+      isDemo: false,
+    };
+
+    setUploadedVideo({
+      file,
+      url: objectUrl,
+      name: file.name,
+      size: file.size,
+      isDemo: false,
+    });
+
+    setStreamList((prev) => {
+      const filtered = prev.filter((s) => s.id !== 'uploaded_video_stream');
+      return [videoStreamObj, ...filtered];
+    });
+
+    setActiveStreamIdState('uploaded_video_stream');
+    setIsVideoPlaying(true);
+    setVideoSnapshotsCount(0);
+    setVideoPlaybackTrigger({ action: 'play', timestamp: Date.now() });
+
+    // Arm Protection Mode automatically so inference starts running immediately
+    setProtectionModeState(true);
+    apiSetProtectionMode(true).catch(() => {});
+
+    return videoStreamObj;
+  }, [uploadedVideo]);
+
+  const loadDemoVideo = useCallback(() => {
+    playClickSound();
+    if (uploadedVideo?.url && !uploadedVideo?.isDemo) {
+      try {
+        URL.revokeObjectURL(uploadedVideo.url);
+      } catch {
+        // ignore
+      }
+    }
+
+    const demoUrl = '/videos/demo_surveillance.mp4';
+    const videoStreamObj = {
+      id: 'uploaded_video_stream',
+      name: 'demo_surveillance.mp4',
+      type: 'video_file',
+      url: demoUrl,
+      size: 471132,
+      location: 'Demo Surveillance Clip (720p)',
+      isUploaded: true,
+      isDemo: true,
+    };
+
+    setUploadedVideo({
+      file: null,
+      url: demoUrl,
+      name: 'demo_surveillance.mp4',
+      size: 471132,
+      isDemo: true,
+    });
+
+    setStreamList((prev) => {
+      const filtered = prev.filter((s) => s.id !== 'uploaded_video_stream');
+      return [videoStreamObj, ...filtered];
+    });
+
+    setActiveStreamIdState('uploaded_video_stream');
+    setIsVideoPlaying(true);
+    setVideoSnapshotsCount(0);
+    setVideoPlaybackTrigger({ action: 'play', timestamp: Date.now() });
+
+    setProtectionModeState(true);
+    apiSetProtectionMode(true).catch(() => {});
+
+    return videoStreamObj;
+  }, [uploadedVideo]);
+
+  const clearUploadedVideo = useCallback(() => {
+    playClickSound();
+    if (uploadedVideo?.url && !uploadedVideo?.isDemo) {
+      try {
+        URL.revokeObjectURL(uploadedVideo.url);
+      } catch {
+        // ignore
+      }
+    }
+    setUploadedVideo(null);
+    setStreamList((prev) => prev.filter((s) => s.id !== 'uploaded_video_stream'));
+    setActiveStreamIdState('local_device');
+    setVideoPlaybackTrigger(null);
+  }, [uploadedVideo]);
+
+  const toggleVideoPlayback = useCallback(() => {
+    playClickSound();
+    setIsVideoPlaying((prev) => {
+      const next = !prev;
+      setVideoPlaybackTrigger({ action: next ? 'play' : 'pause', timestamp: Date.now() });
+      return next;
+    });
+  }, []);
+
+  const restartVideoPlayback = useCallback(() => {
+    playClickSound();
+    setIsVideoPlaying(true);
+    setVideoPlaybackTrigger({ action: 'restart', timestamp: Date.now() });
+  }, []);
+
+  const incrementVideoSnapshots = useCallback(() => {
+    setVideoSnapshotsCount((prev) => prev + 1);
+  }, []);
+
   // Real Captured Intruders Snapshot Gallery (Starts 100% empty, populated only by real camera captures)
   const [capturedIntruders, setCapturedIntruders] = useState([]);
 
@@ -293,8 +429,9 @@ export const SecurityProvider = ({ children }) => {
   const updateDlTelemetry = (data) => {
     if (!data) return;
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const probVal = data.prob !== undefined ? data.prob : (data.confidence ? data.confidence / 100 : 0);
-    const confPercent = (probVal * 100).toFixed(1);
+    const safeConf = formatConfidence(data.confidence, 0);
+    const probVal = data.prob !== undefined && !isNaN(data.prob) ? data.prob : (safeConf / 100);
+    const confPercent = safeConf;
     const count = data.consecutive_frames || 0;
     const isAlert = data.is_intruder;
     const engTag = (data.engine || activeEngine || 'yolo11').toUpperCase();
@@ -418,6 +555,17 @@ export const SecurityProvider = ({ children }) => {
     setAlertCountdown(5);
   }, []);
 
+  const refreshSnapshots = useCallback(async () => {
+    try {
+      const snaps = await apiGetSnapshots();
+      if (Array.isArray(snaps)) {
+        setCapturedIntruders(snaps);
+      }
+    } catch (e) {
+      console.warn('Failed to refresh snapshots', e);
+    }
+  }, []);
+
   // Trigger Intruder Alert Handler with 5s Auto-Acknowledgement
   const triggerIntruderAlert = useCallback((detection) => {
     if (!protectionMode) {
@@ -436,13 +584,14 @@ export const SecurityProvider = ({ children }) => {
 
     const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const activeCam = cameras.find((c) => c.id === activeCameraId) || cameras[0];
+    const safeConf = formatConfidence(detection?.confidence, 96);
 
     const alertEvent = {
       id: Date.now(),
       cameraId: activeCam.id,
       cameraName: activeCam.name,
       location: activeCam.location,
-      confidence: detection?.confidence || 96.8,
+      confidence: safeConf,
       timestamp,
       box: detection?.box || [150, 100, 220, 340],
       imageUrl: detection?.imageUrl || null,
@@ -450,37 +599,31 @@ export const SecurityProvider = ({ children }) => {
     };
 
     setActiveAlert(alertEvent);
-    setAlertCountdown(5);
-    playIntruderAlarm(5000);
+    playIntruderAlarm(1000);
 
-    // Live countdown 5 -> 4 -> 3 -> 2 -> 1 -> 0
-    let secondsLeft = 5;
-    countdownIntervalRef.current = setInterval(() => {
-      secondsLeft -= 1;
-      setAlertCountdown(Math.max(0, secondsLeft));
-      if (secondsLeft <= 0) {
-        if (countdownIntervalRef.current) {
-          clearInterval(countdownIntervalRef.current);
-          countdownIntervalRef.current = null;
-        }
-      }
+    // Auto-dismiss notification after 1 second as requested
+    autoDismissTimerRef.current = setTimeout(() => {
+      dismissAlert(true);
     }, 1000);
 
-    // Auto-acknowledge after 5 seconds so surveillance stream monitoring continues automatically
-    autoDismissTimerRef.current = setTimeout(() => {
-      console.log('[ImmunoAI] ⏱️ 5s auto-acknowledgement reached. Resuming stream monitoring for next intruder.');
-      dismissAlert(true);
-    }, 5000);
+    const camName =
+      activeStream?.type === 'video_file'
+        ? (activeStream.name ? `Video: ${activeStream.name}` : 'Uploaded Video')
+        : activeCam.name;
+
+    if (activeStream?.type === 'video_file') {
+      setVideoSnapshotsCount((c) => c + 1);
+    }
 
     // Add to activity log
     setActivityLog((prev) => [
       {
         id: alertEvent.id,
-        title: `🚨 INTRUDER DETECTED (${alertEvent.confidence}% confidence)`,
+        title: `🚨 INTRUDER DETECTED (${safeConf}% confidence)`,
         time: timestamp,
         type: 'intruder',
         category: 'alert',
-        camera: activeCam.name,
+        camera: camName,
       },
       ...prev,
     ]);
@@ -492,15 +635,19 @@ export const SecurityProvider = ({ children }) => {
     const newSnapshot = {
       id: `snap-${Date.now()}`,
       timestamp: `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
-      camera: activeCam.name,
-      confidence: `${detection?.confidence || '97.4'}%`,
+      camera: camName,
+      confidence: `${safeConf}%`,
       threatLevel: 'Live Breach Detected',
       image: detection?.imageUrl || 'https://images.unsplash.com/photo-1509114397022-ed747cca3f65?w=600&auto=format&fit=crop&q=80',
-      details: 'Live unauthorized intruder detected by direct system camera feed.',
+      details:
+        activeStream?.type === 'video_file'
+          ? `Intruder confirmed in uploaded video: ${activeStream.name}`
+          : 'Live unauthorized intruder detected by direct system camera feed.',
       box: detection?.box || [30, 20, 35, 60],
     };
     setCapturedIntruders((prev) => [newSnapshot, ...prev]);
-  }, [protectionMode, activeCameraId, cameras, dismissAlert]);
+    refreshSnapshots();
+  }, [protectionMode, activeCameraId, cameras, dismissAlert, activeStream, refreshSnapshots]);
 
   // Add Enrolled Member
   const addMember = (memberData) => {
@@ -513,17 +660,6 @@ export const SecurityProvider = ({ children }) => {
     };
     setMembers((prev) => [...prev, newMember]);
   };
-
-  const refreshSnapshots = useCallback(async () => {
-    try {
-      const snaps = await apiGetSnapshots();
-      if (Array.isArray(snaps)) {
-        setCapturedIntruders(snaps);
-      }
-    } catch (e) {
-      console.warn('Failed to refresh snapshots', e);
-    }
-  }, []);
 
   // Check backend health periodically and sync snapshots
   useEffect(() => {
@@ -629,6 +765,16 @@ export const SecurityProvider = ({ children }) => {
         updateDlTelemetry,
         activeEngine,
         switchEngine,
+        uploadedVideo,
+        loadVideoFile,
+        loadDemoVideo,
+        clearUploadedVideo,
+        isVideoPlaying,
+        setIsVideoPlaying,
+        toggleVideoPlayback,
+        restartVideoPlayback,
+        videoSnapshotsCount,
+        videoPlaybackTrigger,
       }}
     >
       {children}

@@ -1,15 +1,71 @@
+import { useRef, useState } from 'react';
 import {
   LayoutGrid,
   Video,
   Images,
   ChevronLeft,
   ChevronRight,
-  Cpu,
+  UploadCloud,
+  FileVideo,
+  Play,
+  Pause,
+  RotateCcw,
+  Camera,
+  Film,
+  Sparkles,
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
 
 export const Sidebar = ({ activeTab = 'dashboard', onSelectTab, isExpanded, onToggleExpand }) => {
-  const { protectionMode, dlTelemetry } = useSecurity();
+  const {
+    protectionMode,
+    dlTelemetry,
+    activeStream,
+    uploadedVideo,
+    loadVideoFile,
+    loadDemoVideo,
+    clearUploadedVideo,
+    isVideoPlaying,
+    toggleVideoPlayback,
+    restartVideoPlayback,
+    videoSnapshotsCount,
+  } = useSecurity();
+
+  const fileInputRef = useRef(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      loadVideoFile(file);
+      if (onSelectTab) onSelectTab('dashboard');
+    }
+    e.target.value = '';
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.type.startsWith('video/')) {
+      loadVideoFile(file);
+      if (onSelectTab) onSelectTab('dashboard');
+    }
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = () => {
+    setIsDragging(false);
+  };
+
+  const handleLoadDemo = () => {
+    loadDemoVideo();
+    if (onSelectTab) onSelectTab('dashboard');
+  };
 
   const navItems = [
     { id: 'dashboard', icon: LayoutGrid, label: 'Dashboard' },
@@ -62,7 +118,7 @@ export const Sidebar = ({ activeTab = 'dashboard', onSelectTab, isExpanded, onTo
         </button>
       </div>
 
-      {/* Main Navigation Items (Only Dashboard & Watch Stream) */}
+      {/* Main Navigation Items (Dashboard, Watch Stream, Snapshots) */}
       <nav className="sidebar-nav">
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -82,66 +138,162 @@ export const Sidebar = ({ activeTab = 'dashboard', onSelectTab, isExpanded, onTo
         })}
       </nav>
 
-      {/* Live AI Inference Telemetry Box (Testing & Monitoring Widget) */}
+      {/* Video File Analyzer Panel (Replaces DL Inference Telemetry) */}
       {isExpanded ? (
-        <div className="sidebar-ai-telemetry-box" title="Live Deep Learning Inference Monitor">
-          <div className="ai-telemetry-header">
-            <div className="ai-pulse-dot-wrap">
-              <span className={`ai-pulse-dot ${protectionMode ? 'active' : ''}`}></span>
-              <span className="ai-telemetry-title">DL Inference</span>
+        <div className="sidebar-video-analyzer-card" title="Video File Surveillance & AI Analysis">
+          <input
+            type="file"
+            ref={fileInputRef}
+            accept="video/*"
+            style={{ display: 'none' }}
+            onChange={handleFileChange}
+          />
+
+          <div className="video-analyzer-header">
+            <div className="analyzer-header-left">
+              <Film size={15} className="text-orange" />
+              <span className="analyzer-header-title">Video Analyzer</span>
             </div>
-            <span className={`ai-telemetry-status ${protectionMode ? (dlTelemetry.is_intruder ? 'threat' : 'normal') : ''}`}>
-              {protectionMode ? (dlTelemetry.is_intruder ? 'INTRUDER' : 'NORMAL') : 'STANDBY'}
-            </span>
+            {activeStream?.type === 'video_file' ? (
+              <span className={`analyzer-status-pill ${isVideoPlaying ? 'scanning' : 'paused'}`}>
+                {isVideoPlaying ? '● Scanning' : 'Paused'}
+              </span>
+            ) : (
+              <span className="analyzer-status-pill idle">Standby</span>
+            )}
           </div>
 
-          {/* Active AI Model Badge (YOLO11 SOTA) */}
-          <div className="ai-engine-selector-bar">
-            <div className="ai-engine-pill active-yolo" style={{ cursor: 'default', justifyContent: 'center', width: '100%', gap: '6px' }}>
-              <span>⚡ YOLO11 (Ultralytics)</span>
-            </div>
-          </div>
+          {activeStream?.type === 'video_file' && uploadedVideo ? (
+            /* Active Loaded Video File Control Card */
+            <div className="analyzer-active-file-box">
+              <div className="analyzer-file-info-row">
+                <FileVideo size={18} className="analyzer-file-icon text-orange" />
+                <div className="analyzer-file-text">
+                  <span className="analyzer-filename" title={uploadedVideo.name}>
+                    {uploadedVideo.name}
+                  </span>
+                  <span className="analyzer-file-meta">
+                    {uploadedVideo.isDemo ? 'Demo 720p Clip' : `${(uploadedVideo.size / (1024 * 1024)).toFixed(1)} MB`}
+                  </span>
+                </div>
+              </div>
 
-          <div className="ai-telemetry-body">
-            <div className="ai-metric-row">
-              <span className="ai-metric-label">Probability</span>
-              <span className="ai-metric-value">{protectionMode ? `${dlTelemetry.confidence}%` : '0.0%'}</span>
-            </div>
+              {/* Playback & Action Controls (2x2 Grid) */}
+              <div className="analyzer-controls-grid">
+                <button
+                  type="button"
+                  className={`analyzer-ctrl-btn ${isVideoPlaying ? 'pause-btn' : 'play-btn'}`}
+                  onClick={toggleVideoPlayback}
+                  title={isVideoPlaying ? 'Pause video analysis' : 'Play and analyze video'}
+                >
+                  {isVideoPlaying ? <Pause size={12} /> : <Play size={12} fill="currentColor" />}
+                  <span>{isVideoPlaying ? 'Pause' : 'Play'}</span>
+                </button>
 
-            <div className="ai-prob-bar-container" title="Probability Bar (Threshold at 50%)">
+                <button
+                  type="button"
+                  className="analyzer-ctrl-btn replay-btn"
+                  onClick={restartVideoPlayback}
+                  title="Replay video from start"
+                >
+                  <RotateCcw size={12} />
+                  <span>Replay</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="analyzer-ctrl-btn change-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Upload another video"
+                >
+                  <UploadCloud size={12} />
+                  <span>New File</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="analyzer-ctrl-btn cam-btn"
+                  onClick={clearUploadedVideo}
+                  title="Switch back to system camera"
+                >
+                  <Camera size={12} />
+                  <span>Live Cam</span>
+                </button>
+              </div>
+
+              {/* Live Detection Summary in Video */}
+              <div className="analyzer-metrics-banner">
+                <div className="analyzer-metric-item">
+                  <span className="metric-k">Snaps</span>
+                  <span className="metric-v highlight">📸 {videoSnapshotsCount}</span>
+                </div>
+                <div className="analyzer-metric-item">
+                  <span className="metric-k">YOLO11</span>
+                  <span className={`metric-v ${dlTelemetry?.is_intruder ? 'threat' : 'ok'}`}>
+                    {dlTelemetry?.is_intruder ? '🚨 Alert' : '⚡ Active'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* Upload / Select Video Dropzone */
+            <div className="analyzer-empty-zone">
               <div
-                className={`ai-prob-bar-fill ${dlTelemetry.is_intruder ? 'threat' : ''}`}
-                style={{ width: `${protectionMode ? Math.min(100, Math.max(0, dlTelemetry.prob * 100)) : 0}%` }}
-              ></div>
-              <div className="ai-threshold-marker" title="50% Threshold Marker"></div>
-            </div>
+                className={`analyzer-dropzone ${isDragging ? 'is-dragging' : ''}`}
+                onClick={() => fileInputRef.current?.click()}
+                onDrop={handleDrop}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                role="button"
+                tabIndex={0}
+                title="Click or drag video file here"
+              >
+                <UploadCloud size={24} className="analyzer-upload-icon text-orange" />
+                <span className="analyzer-upload-prompt">Upload Video File</span>
+                <span className="analyzer-upload-hint">MP4, WebM, MOV, MKV</span>
+              </div>
 
-            <div className="ai-stats-grid">
-              <div className="ai-stat-item">
-                <span className="stat-k">Logit</span>
-                <span className="stat-v">{protectionMode ? (dlTelemetry.logit > 0 ? `+${dlTelemetry.logit}` : dlTelemetry.logit) : '0'}</span>
-              </div>
-              <div className="ai-stat-item">
-                <span className="stat-k">Frames</span>
-                <span className={`stat-v ${dlTelemetry.consecutive_frames > 0 ? 'highlight' : ''}`}>
-                  {dlTelemetry.consecutive_frames}/{dlTelemetry.required_frames || 3}
-                </span>
-              </div>
-              <div className="ai-stat-item">
-                <span className="stat-k">Latency</span>
-                <span className="stat-v">{dlTelemetry.inference_ms}ms</span>
-              </div>
+              {/* Instant 1-Click Demo Video Button */}
+              <button
+                type="button"
+                className="analyzer-demo-btn"
+                onClick={handleLoadDemo}
+                title="Instant 1-click test with pre-recorded surveillance clip"
+              >
+                <Sparkles size={12} className="text-yellow" />
+                <span>Try Demo Video</span>
+              </button>
             </div>
-          </div>
+          )}
         </div>
       ) : (
+        /* Collapsed Sidebar Icon State */
         <div
-          className="sidebar-collapsed-ai-badge"
-          title={`Engine: YOLO11 | Prob: ${dlTelemetry.confidence}%`}
+          className="sidebar-collapsed-video-btn"
+          onClick={() => {
+            if (activeStream?.type === 'video_file') {
+              toggleVideoPlayback();
+            } else {
+              fileInputRef.current?.click();
+            }
+          }}
+          title={
+            activeStream?.type === 'video_file'
+              ? `Video: ${uploadedVideo?.name} (${isVideoPlaying ? 'Playing' : 'Paused'}) - Click to toggle`
+              : 'Upload & Analyze Video File'
+          }
         >
-          <Cpu size={16} className={protectionMode ? 'text-orange' : 'text-muted'} />
-          <span className="collapsed-engine-tag">YOLO11</span>
-          <span className="collapsed-prob-text">{protectionMode ? `${Math.round(dlTelemetry.confidence)}%` : 'OFF'}</span>
+          <input
+            type="file"
+            ref={fileInputRef}
+            accept="video/*"
+            style={{ display: 'none' }}
+            onChange={handleFileChange}
+          />
+          <Film size={18} className={activeStream?.type === 'video_file' ? 'text-orange' : 'text-muted'} />
+          <span className="collapsed-video-tag">
+            {activeStream?.type === 'video_file' ? (isVideoPlaying ? 'PLAY' : 'PAUS') : 'VID'}
+          </span>
         </div>
       )}
     </aside>
