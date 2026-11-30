@@ -168,7 +168,7 @@ export const CapturedIntruders = () => {
                   </div>
                   <div className="inspect-meta-item">
                     <span className="meta-label">Detection Model</span>
-                    <span className="meta-value">YOLOv8-Custom (PyTorch)</span>
+                    <span className="meta-value">ImmunoAICNN (PyTorch)</span>
                   </div>
                 </div>
 

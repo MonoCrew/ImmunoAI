@@ -145,7 +145,7 @@ app.get('/api/intruders/snapshots', (req, res) => {
   res.json(incidents);
 });
 
-// AI Engine toggle endpoints (YOLO vs Custom CNN)
+// AI Engine metadata endpoint (Custom ImmunoAICNN)
 app.get('/api/model/engine', async (req, res) => {
   try {
     const response = await fetch(`${PYTHON_AI_URL}/engine`, { signal: AbortSignal.timeout(2000) });
@@ -156,7 +156,7 @@ app.get('/api/model/engine', async (req, res) => {
   } catch (err) {
     // fallback
   }
-  res.json({ active_engine: 'yolo', yolo_available: true, model: 'YOLOv8n (MS COCO)' });
+  res.json({ active_engine: 'custom', yolo_available: false, model: 'ImmunoAICNN (PyTorch)' });
 });
 
 app.post('/api/model/engine', async (req, res) => {

@@ -40,9 +40,8 @@ class MiniServerHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             data = {
-                "active_engine": predictor.get_active_engine(),
-                "yolo_available": predictor.HAS_YOLO,
-                "model": "YOLOv8n (MS COCO)" if predictor.get_active_engine() == "yolo" else "ImmunoAICNN (PyTorch)",
+                "active_engine": "custom",
+                "model": "ImmunoAICNN (PyTorch)",
             }
             self.wfile.write(json.dumps(data).encode("utf-8"))
         else:
@@ -103,9 +102,8 @@ class MiniServerHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps({
                     "success": True,
-                    "active_engine": active,
-                    "yolo_available": predictor.HAS_YOLO,
-                    "model": "YOLOv8n (MS COCO)" if active == "yolo" else "ImmunoAICNN (PyTorch)"
+                    "active_engine": "custom",
+                    "model": "ImmunoAICNN (PyTorch)"
                 }).encode("utf-8"))
             except Exception as e:
                 self.send_response(500)

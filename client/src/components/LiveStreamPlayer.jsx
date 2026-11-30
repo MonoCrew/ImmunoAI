@@ -126,7 +126,7 @@ export const LiveStreamPlayer = () => {
               y: res.box[1],
               w: res.box[2],
               h: res.box[3],
-              label: (res.consecutive_frames ?? 0) >= 3 ? 'INTRUDER' : (res.engine === 'yolo' ? 'TARGET ACQUIRED' : 'ANALYZING'),
+              label: (res.consecutive_frames ?? 0) >= 3 ? 'INTRUDER' : 'ANALYZING',
               confidence: res.confidence,
               isConfirmed: (res.consecutive_frames ?? 0) >= 3,
               frames: res.consecutive_frames ?? 0,
@@ -136,7 +136,7 @@ export const LiveStreamPlayer = () => {
           }
 
           console.log(
-            `%c[ImmunoAI DL]%c [${(res.engine || 'yolo').toUpperCase()}] Conf: ${(res.confidence ?? 0)}% | Logit: ${res.logit ?? 'N/A'} | Frames: ${res.consecutive_frames ?? 0}/3 | Latency: ${res.inference_ms ?? 0}ms`,
+            `%c[ImmunoAI DL]%c [${(res.engine || 'custom').toUpperCase()}] Conf: ${(res.confidence ?? 0)}% | Logit: ${res.logit ?? 'N/A'} | Frames: ${res.consecutive_frames ?? 0}/3 | Latency: ${res.inference_ms ?? 0}ms`,
             'color: #f97316; font-weight: bold;',
             'color: #22c55e; font-weight: 500;'
           );

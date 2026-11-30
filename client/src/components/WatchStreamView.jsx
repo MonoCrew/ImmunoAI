@@ -281,7 +281,7 @@ export const WatchStreamView = () => {
           </div>
           <div className="status-bar-info">
             <span className="status-bar-label">AI Architecture</span>
-            <span className="status-bar-value">YOLOv8-Custom (PyTorch)</span>
+            <span className="status-bar-value">ImmunoAICNN (PyTorch)</span>
           </div>
         </div>
 

@@ -95,24 +95,15 @@ export const Sidebar = ({ activeTab = 'dashboard', onSelectTab, isExpanded, onTo
             </span>
           </div>
 
-          {/* Engine Selector (Dual Engine: YOLO vs Custom CNN) */}
+          {/* Active AI Engine Badge: Custom ImmunoAICNN (PyTorch) */}
           <div className="ai-engine-selector-bar">
-            <button
-              type="button"
-              className={`ai-engine-pill ${activeEngine === 'yolo' ? 'active-yolo' : ''}`}
-              onClick={() => switchEngine('yolo')}
-              title="Version 1: Pretrained YOLOv8 (COCO) — 95%+ Accuracy & Bounding Boxes"
+            <div
+              className="ai-engine-pill active-custom"
+              style={{ width: '100%', textAlign: 'center', cursor: 'default' }}
+              title="ImmunoAICNN — Custom Deep CNN Architecture (Trained from Scratch)"
             >
-              ⚡ YOLOv8 (Easy)
-            </button>
-            <button
-              type="button"
-              className={`ai-engine-pill ${activeEngine === 'custom' ? 'active-custom' : ''}`}
-              onClick={() => switchEngine('custom')}
-              title="Version 2: Custom ImmunoAICNN — Term Project Architecture"
-            >
-              🔬 Custom CNN
-            </button>
+              🔬 ImmunoAICNN (Custom CNN)
+            </div>
           </div>
 
           <div className="ai-telemetry-body">
