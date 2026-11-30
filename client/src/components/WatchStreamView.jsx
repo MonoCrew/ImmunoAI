@@ -28,11 +28,27 @@ export const WatchStreamView = () => {
   } = useSecurity();
 
   const [remoteStreamError, setRemoteStreamError] = useState(false);
+  const [streamAspectRatio, setStreamAspectRatio] = useState(16 / 9);
 
   const containerRef = useRef(null);
   const videoRef = useRef(null);
   const remoteVideoRef = useRef(null);
   const remoteImgRef = useRef(null);
+  const videoFileRef = useRef(null);
+
+  const handleLoadedMetadata = (e) => {
+    const el = e.target;
+    if (el && el.videoWidth && el.videoHeight) {
+      setStreamAspectRatio(el.videoWidth / el.videoHeight);
+    }
+  };
+
+  // Auto-play uploaded video file if selected
+  useEffect(() => {
+    if (activeStream?.type === 'video_file' && videoFileRef.current) {
+      videoFileRef.current.play().catch((e) => console.warn('Dedicated uploaded video play notice:', e.message));
+    }
+  }, [activeStream?.id, activeStream?.url]);
 
   // Guarantee that whenever systemCameraStream changes, videoRef has srcObject attached and plays
   useEffect(() => {
@@ -83,7 +99,10 @@ export const WatchStreamView = () => {
   return (
     <div className="watch-stream-view" ref={containerRef}>
       {/* Big Surveillance Screen */}
-      <div className={`dedicated-stream-container ${activeAlert ? 'alert-active' : ''}`}>
+      <div
+        className={`dedicated-stream-container ${activeAlert ? 'alert-active' : ''}`}
+        style={{ aspectRatio: `${streamAspectRatio}`, height: 'auto', maxHeight: 'calc(100vh - 210px)' }}
+      >
         {/* Local Hardware Video Element */}
         {(!activeStream || activeStream.type === 'local') && (
           <video
@@ -92,7 +111,23 @@ export const WatchStreamView = () => {
             autoPlay
             playsInline
             muted
+            onLoadedMetadata={handleLoadedMetadata}
             style={{ display: hasCameraAccess ? 'block' : 'none' }}
+          />
+        )}
+
+        {/* Uploaded Video File Element */}
+        {activeStream?.type === 'video_file' && (
+          <video
+            ref={videoFileRef}
+            src={activeStream.url}
+            className="dedicated-stream-media video-file-media"
+            autoPlay
+            loop
+            muted
+            playsInline
+            controls
+            onLoadedMetadata={handleLoadedMetadata}
           />
         )}
 
@@ -106,7 +141,12 @@ export const WatchStreamView = () => {
               className="dedicated-stream-media remote-stream-media"
               crossOrigin="anonymous"
               onError={() => setRemoteStreamError(true)}
-              onLoad={() => setRemoteStreamError(false)}
+              onLoad={(e) => {
+                setRemoteStreamError(false);
+                if (e.target.naturalWidth && e.target.naturalHeight) {
+                  setStreamAspectRatio(e.target.naturalWidth / e.target.naturalHeight);
+                }
+              }}
             />
           ) : (
             <video
@@ -118,6 +158,7 @@ export const WatchStreamView = () => {
               muted
               playsInline
               crossOrigin="anonymous"
+              onLoadedMetadata={handleLoadedMetadata}
               onError={() => setRemoteStreamError(true)}
               onPlay={() => setRemoteStreamError(false)}
             />
@@ -125,7 +166,7 @@ export const WatchStreamView = () => {
         )}
 
         {/* Fallback backdrop while camera is connecting or when camera is offline */}
-        {((!activeStream || activeStream.type === 'local') ? !hasCameraAccess : remoteStreamError) && (
+        {((!activeStream || activeStream.type === 'local') ? !hasCameraAccess : (activeStream?.type === 'remote' ? remoteStreamError : false)) && (
           <div className="dedicated-poster-viewport direct-camera-backdrop">
             <img
               src="https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?w=1600&auto=format&fit=crop&q=85"

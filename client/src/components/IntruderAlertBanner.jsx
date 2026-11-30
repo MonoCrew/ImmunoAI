@@ -1,4 +1,4 @@
-import { ShieldAlert, Volume2, VolumeX, CheckCircle, Clock } from 'lucide-react';
+import { ShieldAlert, Volume2, VolumeX, X, Camera } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
 
 export const IntruderAlertBanner = () => {
@@ -7,70 +7,77 @@ export const IntruderAlertBanner = () => {
   if (!activeAlert) return null;
 
   return (
-    <aside className="floating-intruder-alert" aria-label="Security Emergency Alert">
-      <div className="alert-content-box">
-        {/* Sleek Glowing Shield Indicator */}
-        <div className="alert-flashing-icon">
-          <ShieldAlert size={22} />
+    <div
+      className="snapshot-notification-toast"
+      role="status"
+      aria-live="polite"
+      aria-label="Security Notification"
+    >
+      <div className="toast-inner-card">
+        {/* Left: Thumbnail or Alert Icon */}
+        <div className="toast-media-box">
+          {activeAlert.imageUrl ? (
+            <img
+              src={activeAlert.imageUrl}
+              alt="Intruder Snapshot"
+              className="toast-snapshot-thumb"
+            />
+          ) : (
+            <div className="toast-icon-placeholder">
+              <ShieldAlert size={20} className="toast-shield-icon" />
+            </div>
+          )}
         </div>
 
-        {/* Informational Group */}
-        <div className="alert-text-group">
-          <div className="alert-head-line">
-            <span className="danger-pill">HIGH ALERT</span>
-            <span className="alert-head-title">INTRUDER CONFIRMED</span>
-            <span className="alert-time-tag">{activeAlert.timestamp}</span>
-            <span className="alert-countdown-pill" title="Auto-acknowledges to resume surveillance">
-              <Clock size={11} />
-              Auto-acknowledge: {alertCountdown}s
-            </span>
+        {/* Center: Notification Content */}
+        <div className="toast-content">
+          <div className="toast-header-line">
+            <span className="toast-title">Intrusion Snapshot Captured</span>
+            <span className="toast-time">{activeAlert.timestamp}</span>
           </div>
 
-          <div className="alert-details">
-            Unauthorized individual identified via <strong>{activeAlert.cameraName || 'Attached System Camera'}</strong>.
-          </div>
+          <p className="toast-message">
+            Unauthorized individual detected via <strong>{activeAlert.cameraName || 'Attached Camera'}</strong>.
+          </p>
 
-          <div className="alert-meta-chips">
-            <span className="alert-chip confidence-chip">
-              Confidence: <strong>{activeAlert.confidence}%</strong>
+          <div className="toast-meta-pills">
+            <span className="toast-pill conf">
+              {activeAlert.confidence ? `${activeAlert.confidence}% Conf` : 'High Alert'}
             </span>
-            <span className="alert-chip location-chip">
-              Zone: <strong>{activeAlert.location || 'Monitored Perimeter'}</strong>
+            <span className="toast-pill zone">
+              {activeAlert.location || 'Perimeter'}
             </span>
           </div>
         </div>
 
-        {/* Quick Response Actions */}
-        <div className="alert-actions-group">
+        {/* Right: Sound toggle and Close X Button */}
+        <div className="toast-actions">
           <button
-            className={`alert-btn mute-btn ${isMutedState ? 'is-muted' : ''}`}
+            type="button"
+            className="toast-btn-action"
             onClick={toggleMute}
-            title={isMutedState ? 'Unmute Siren Audio' : 'Silence Siren Audio'}
-            type="button"
+            title={isMutedState ? 'Unmute alert audio' : 'Mute alert audio'}
           >
-            {isMutedState ? <Volume2 size={14} /> : <VolumeX size={14} />}
-            <span>{isMutedState ? 'Unmute' : 'Silence'}</span>
+            {isMutedState ? <VolumeX size={14} /> : <Volume2 size={14} />}
           </button>
-
           <button
-            className="alert-btn dismiss-btn"
-            onClick={() => dismissAlert(false)}
-            title="Acknowledge Threat and Dismiss Alert (or wait for auto-dismiss in 5s)"
             type="button"
+            className="toast-btn-action close"
+            onClick={() => dismissAlert(false)}
+            title="Dismiss notification"
           >
-            <CheckCircle size={14} />
-            <span>Acknowledge ({alertCountdown}s)</span>
+            <X size={14} />
           </button>
         </div>
       </div>
 
-      {/* 5-Second Linear Countdown Progress Bar */}
-      <div className="alert-countdown-bar-container">
+      {/* Subtle auto-dismiss timeline */}
+      <div className="toast-timeline-track">
         <div
-          className="alert-countdown-bar-fill"
+          className="toast-timeline-progress"
           style={{ width: `${Math.max(0, (alertCountdown / 5) * 100)}%` }}
-        ></div>
+        />
       </div>
-    </aside>
+    </div>
   );
 };

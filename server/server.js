@@ -140,9 +140,154 @@ app.post('/api/protection-mode', (req, res) => {
   });
 });
 
-// Get captured intruder snapshots
+// Smart timestamp formatter for snapshot files
+function formatSnapshotTimestamp(timeMs) {
+  const d = new Date(timeMs);
+  const now = new Date();
+  const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) {
+    return `Today, ${timeStr}`;
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) {
+    return `Yesterday, ${timeStr}`;
+  }
+  const dateStr = d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${dateStr}, ${timeStr}`;
+}
+
+// Helper to automatically read and parse all snapshots directly from SNAPSHOTS_DIR
+function getSnapshotsFromDisk() {
+  try {
+    if (!fs.existsSync(SNAPSHOTS_DIR)) {
+      return [];
+    }
+    const files = fs.readdirSync(SNAPSHOTS_DIR);
+    const jsonFiles = files.filter((f) => f.endsWith('.json'));
+    // Match all supported image formats, excluding hidden files and temporary live stream frames
+    const imgFiles = files.filter(
+      (f) =>
+        !f.startsWith('.') &&
+        !f.toLowerCase().startsWith('latest_') &&
+        /\.(jpg|jpeg|png|webp)$/i.test(f)
+    );
+    const imgFileSet = new Set(imgFiles);
+
+    const items = [];
+    const handledBaseNames = new Set();
+
+    // 1. Process all .json metadata files
+    for (const jFile of jsonFiles) {
+      try {
+        const fullPath = path.join(SNAPSHOTS_DIR, jFile);
+        const content = JSON.parse(fs.readFileSync(fullPath, 'utf-8'));
+        const baseName = jFile.replace(/\.json$/, '');
+        
+        // Register all variant keys to prevent duplicate entries from orphan image pass
+        handledBaseNames.add(baseName);
+        handledBaseNames.add(baseName.replace(/_/g, '-'));
+        handledBaseNames.add(baseName.replace(/-/g, '_'));
+        if (content.id) {
+          handledBaseNames.add(String(content.id));
+          handledBaseNames.add(String(content.id).replace(/_/g, '-'));
+          handledBaseNames.add(String(content.id).replace(/-/g, '_'));
+        }
+
+        // Find matching image file on disk
+        let matchedImg = null;
+        for (const ext of ['.jpg', '.jpeg', '.png', '.webp']) {
+          if (imgFileSet.has(baseName + ext)) { matchedImg = baseName + ext; break; }
+          if (imgFileSet.has(baseName.replace(/-/g, '_') + ext)) { matchedImg = baseName.replace(/-/g, '_') + ext; break; }
+          if (imgFileSet.has(baseName.replace(/_/g, '-') + ext)) { matchedImg = baseName.replace(/_/g, '-') + ext; break; }
+        }
+        if (!matchedImg && content.image) {
+          const imgBase = path.basename(content.image);
+          if (imgFileSet.has(imgBase)) matchedImg = imgBase;
+        }
+        const finalImg = matchedImg || `${baseName}.jpg`;
+
+        const stat = fs.statSync(fullPath);
+        let timeMs = stat.mtimeMs;
+        const tsMatch = baseName.match(/(\d{10,13})/);
+        if (tsMatch) {
+          timeMs = parseInt(tsMatch[1], 10);
+        }
+
+        const relUrl = `/snapshots/${finalImg}`;
+        items.push({
+          id: content.id || baseName,
+          timestamp: content.timestamp || formatSnapshotTimestamp(timeMs),
+          camera: content.camera || 'Attached System Camera',
+          cameraName: content.camera || 'Attached System Camera',
+          location: content.location || 'Perimeter Feed',
+          confidence: content.confidence ? (String(content.confidence).includes('%') ? content.confidence : `${content.confidence}%`) : '96.8%',
+          activity: content.activity || 'INTRUSION',
+          threatLevel: content.threatLevel || 'High Alert',
+          image: relUrl,
+          imageUrl: relUrl,
+          details: content.details || 'Unauthorized Person Detected',
+          box: content.box || [30, 20, 35, 60],
+          createdAt: timeMs,
+        });
+      } catch (err) {
+        // ignore malformed json
+      }
+    }
+
+    // 2. Process all standalone / orphan images without a matching .json file
+    for (const imgFile of imgFiles) {
+      const baseName = imgFile.replace(/\.(jpg|jpeg|png|webp)$/i, '');
+      if (
+        !handledBaseNames.has(baseName) &&
+        !handledBaseNames.has(baseName.replace(/_/g, '-')) &&
+        !handledBaseNames.has(baseName.replace(/-/g, '_'))
+      ) {
+        handledBaseNames.add(baseName);
+        try {
+          const fullPath = path.join(SNAPSHOTS_DIR, imgFile);
+          const stat = fs.statSync(fullPath);
+          let timeMs = stat.mtimeMs;
+          const tsMatch = baseName.match(/(\d{10,13})/);
+          if (tsMatch) {
+            timeMs = parseInt(tsMatch[1], 10);
+          }
+
+          const relUrl = `/snapshots/${imgFile}`;
+          items.push({
+            id: baseName,
+            timestamp: formatSnapshotTimestamp(timeMs),
+            camera: 'Attached System Camera',
+            cameraName: 'Attached System Camera',
+            location: 'Perimeter Feed',
+            confidence: '95.0%',
+            activity: 'INTRUSION',
+            threatLevel: 'High Alert',
+            image: relUrl,
+            imageUrl: relUrl,
+            details: 'Captured snapshot on disk',
+            box: [30, 20, 35, 60],
+            createdAt: timeMs,
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // Sort newest first
+    items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return items;
+  } catch (err) {
+    console.error('[Snapshots Read Error]', err);
+    return [];
+  }
+}
+
+// Get captured intruder snapshots (Automatically fetched from SNAPSHOTS_DIR)
 app.get('/api/intruders/snapshots', (req, res) => {
-  res.json(incidents);
+  const diskSnapshots = getSnapshotsFromDisk();
+  res.json(diskSnapshots);
 });
 
 // AI Engine metadata endpoint (Custom ImmunoAICNN)
@@ -209,7 +354,8 @@ app.get('/api/stream/proxy-snapshot', async (req, res) => {
 
 // Detection endpoint: UI sends base64 frame string here
 app.post('/api/detect', async (req, res) => {
-  const { image } = req.body;
+  const { image, alerts_enabled = true } = req.body;
+  const isAlertsActive = Boolean(alerts_enabled);
 
   if (!image) {
     return res.status(400).json({ error: 'No image base64 string provided' });
@@ -255,62 +401,73 @@ app.post('/api/detect', async (req, res) => {
     let alertTriggered = false;
     let newIncident = null;
 
-    // Temporal Smoothing: Intruder must persist across 5 CONTINUOUS frames
+    // Temporal Smoothing: Intruder tracking across continuous frames
     if (result.is_intruder) {
-      if (!isInCooldown) {
-        consecutiveIntruderFrames += 1;
-        console.log(`[Detection] 👤 Positive Frame: ${consecutiveIntruderFrames}/${REQUIRED_CONSECUTIVE_FRAMES} (Confidence: ${result.confidence}%)`);
+      consecutiveIntruderFrames += 1;
 
-        // Trigger Intruder Incident ONLY when 5 continuous frames are reached
-        if (consecutiveIntruderFrames >= REQUIRED_CONSECUTIVE_FRAMES) {
-          alertTriggered = true;
-          cooldownUntil = now + COOLDOWN_DURATION_MS; // Start 10 seconds cooldown
-          consecutiveIntruderFrames = 0; // Reset counter after confirmation
+      if (isAlertsActive) {
+        // Mode 2: Active Defense (Alerts & Snapshots ON)
+        if (!isInCooldown) {
+          console.log(`[Detection - Active] 👤 Positive Frame: ${consecutiveIntruderFrames}/${REQUIRED_CONSECUTIVE_FRAMES} (Confidence: ${result.confidence}%)`);
 
-          const timestampStr = `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-          const snapshotFilename = `snap_${now}.jpg`;
+          // Trigger Intruder Incident ONLY when 3 continuous frames are reached
+          if (consecutiveIntruderFrames >= REQUIRED_CONSECUTIVE_FRAMES) {
+            alertTriggered = true;
+            cooldownUntil = now + COOLDOWN_DURATION_MS; // Start 5 seconds cooldown
+            consecutiveIntruderFrames = 0; // Reset counter after confirmation
 
-          // Save actual intruder snapshot from the verified 5th frame
-          try {
-            const cleanBase64 = image.includes(',') ? image.split(',')[1] : image;
-            fs.writeFileSync(path.join(SNAPSHOTS_DIR, snapshotFilename), Buffer.from(cleanBase64, 'base64'));
-          } catch (saveErr) {
-            console.error('[Snapshot Save Error]', saveErr);
+            const timestampStr = `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+            const snapshotFilename = `snap_${now}.jpg`;
+
+            const imageUrl = `http://localhost:${PORT}/snapshots/${snapshotFilename}`;
+
+            newIncident = {
+              id: `snap-${now}`,
+              timestamp: timestampStr,
+              camera: 'Attached System Camera',
+              confidence: `${result.confidence}%`,
+              threatLevel: 'High Alert',
+              image: imageUrl,
+              details: `Intruder confirmed after 3 continuous frames (${result.confidence}% confidence).`,
+              box: result.box || [30, 20, 35, 60],
+            };
+
+            // Save actual intruder snapshot jpg & json metadata to disk
+            try {
+              const cleanBase64 = image.includes(',') ? image.split(',')[1] : image;
+              fs.writeFileSync(path.join(SNAPSHOTS_DIR, snapshotFilename), Buffer.from(cleanBase64, 'base64'));
+              fs.writeFileSync(path.join(SNAPSHOTS_DIR, `snap_${now}.json`), JSON.stringify(newIncident, null, 2));
+            } catch (saveErr) {
+              console.error('[Snapshot Save Error]', saveErr);
+            }
+
+            incidents.unshift(newIncident);
+
+            // Broadcast alert to React dashboard via WebSocket
+            broadcast({
+              type: 'INTRUDER_DETECTED',
+              id: newIncident.id,
+              confidence: result.confidence,
+              box: newIncident.box,
+              imageUrl: newIncident.image,
+              threatLevel: newIncident.threatLevel,
+              timestamp: timestampStr,
+              message: `🚨 Intruder Confirmed (${result.confidence}%)`,
+            });
+
+            console.log(`\n🚨 [ALERT BROADCAST] INTRUDER CONFIRMED (3/3 continuous frames, ${result.confidence}%)!`);
+            console.log(`⏱️ [COOLDOWN] Snapshot cooldown active for next 5 seconds.\n`);
           }
-
-          const imageUrl = `http://localhost:${PORT}/snapshots/${snapshotFilename}`;
-
-          newIncident = {
-            id: `snap-${now}`,
-            timestamp: timestampStr,
-            camera: 'Attached System Camera',
-            confidence: `${result.confidence}%`,
-            threatLevel: 'High Alert',
-            image: imageUrl,
-            details: `Intruder confirmed after 3 continuous frames (${result.confidence}% confidence).`,
-            box: result.box || [30, 20, 35, 60],
-          };
-
-          incidents.unshift(newIncident);
-
-          // Broadcast alert to React dashboard via WebSocket
-          broadcast({
-            type: 'INTRUDER_DETECTED',
-            id: newIncident.id,
-            confidence: result.confidence,
-            box: newIncident.box,
-            imageUrl: newIncident.image,
-            threatLevel: newIncident.threatLevel,
-            timestamp: timestampStr,
-            message: `🚨 Intruder Confirmed (${result.confidence}%)`,
-          });
-
-          console.log(`\n🚨 [ALERT BROADCAST] INTRUDER CONFIRMED (3/3 continuous frames, ${result.confidence}%)!`);
-          console.log(`⏱️ [COOLDOWN] Snapshot cooldown active for next 5 seconds.\n`);
+        } else {
+          const remainingSec = Math.ceil((cooldownUntil - now) / 1000);
+          console.log(`[Cooldown Active] Intruder detected, but snapshot paused (${remainingSec}s left).`);
         }
       } else {
-        const remainingSec = Math.ceil((cooldownUntil - now) / 1000);
-        console.log(`[Cooldown Active] Intruder detected, but snapshot paused (${remainingSec}s left).`);
+        // Mode 1: Monitoring Only (Silent Surveillance - Display bounding box, NO alerts, NO snapshots saved to disk)
+        if (consecutiveIntruderFrames > REQUIRED_CONSECUTIVE_FRAMES) {
+          consecutiveIntruderFrames = REQUIRED_CONSECUTIVE_FRAMES;
+        }
+        console.log(`[Detection - Monitor Only] 👁️ Person Tracked: ${result.confidence}% (Alerts & Snapshots Suppressed)`);
       }
     } else {
       // If a frame is normal, reset continuous counter to eliminate false flickers
@@ -323,6 +480,7 @@ app.post('/api/detect', async (req, res) => {
     return res.json({
       success: true,
       ...result,
+      alerts_enabled: isAlertsActive,
       consecutive_frames: consecutiveIntruderFrames,
       required_frames: REQUIRED_CONSECUTIVE_FRAMES,
       alert_triggered: alertTriggered,

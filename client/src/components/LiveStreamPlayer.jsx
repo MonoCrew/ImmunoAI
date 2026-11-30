@@ -13,6 +13,7 @@ import { apiDetectFrame } from '../services/api';
 export const LiveStreamPlayer = () => {
   const {
     protectionMode,
+    alertsEnabled,
     activeAlert,
     alertCountdown,
     dismissAlert,
@@ -30,12 +31,28 @@ export const LiveStreamPlayer = () => {
 
   const [remoteStreamError, setRemoteStreamError] = useState(false);
   const [liveBox, setLiveBox] = useState(null);
+  const [streamAspectRatio, setStreamAspectRatio] = useState(16 / 9);
 
   const containerRef = useRef(null);
   const videoRef = useRef(null);
   const remoteVideoRef = useRef(null);
   const remoteImgRef = useRef(null);
+  const videoFileRef = useRef(null);
   const canvasRef = useRef(null);
+
+  const handleLoadedMetadata = (e) => {
+    const el = e.target;
+    if (el && el.videoWidth && el.videoHeight) {
+      setStreamAspectRatio(el.videoWidth / el.videoHeight);
+    }
+  };
+
+  // Auto-play uploaded video file if selected
+  useEffect(() => {
+    if (activeStream?.type === 'video_file' && videoFileRef.current) {
+      videoFileRef.current.play().catch((e) => console.warn('Uploaded video play notice:', e.message));
+    }
+  }, [activeStream?.id, activeStream?.url]);
 
   // Guarantee that whenever systemCameraStream changes, videoRef has srcObject attached and plays
   useEffect(() => {
@@ -67,9 +84,12 @@ export const LiveStreamPlayer = () => {
 
         const ctx = canvas.getContext('2d');
         let sourceEl = null;
+        const isVideoFile = activeStream?.type === 'video_file';
         const isRemote = activeStream?.type === 'remote';
 
-        if (isRemote) {
+        if (isVideoFile && videoFileRef.current && videoFileRef.current.readyState >= 2) {
+          sourceEl = videoFileRef.current;
+        } else if (isRemote) {
           sourceEl = remoteVideoRef.current || remoteImgRef.current;
         } else if (hasCameraAccess && video && video.readyState >= 2) {
           sourceEl = video;
@@ -115,20 +135,30 @@ export const LiveStreamPlayer = () => {
         if (!base64Image) return;
 
         isSending = true;
-        const res = await apiDetectFrame(base64Image);
+        const res = await apiDetectFrame(base64Image, { alerts_enabled: alertsEnabled });
 
         // Update Sidebar Live Monitor & Log to Browser Console
         if (res) {
           updateDlTelemetry(res);
           if (res.is_intruder && res.box) {
+            const isConfirmedIntruder = (res.consecutive_frames ?? 0) >= 3;
+            const boxLabel = !alertsEnabled
+              ? isConfirmedIntruder
+                ? 'PERSON TRACKED'
+                : 'MONITORING'
+              : isConfirmedIntruder
+              ? 'INTRUDER CONFIRMED'
+              : 'ANALYZING';
+
             setLiveBox({
               x: res.box[0],
               y: res.box[1],
               w: res.box[2],
               h: res.box[3],
-              label: (res.consecutive_frames ?? 0) >= 3 ? 'INTRUDER' : 'ANALYZING',
+              label: boxLabel,
               confidence: res.confidence,
-              isConfirmed: (res.consecutive_frames ?? 0) >= 3,
+              isConfirmed: alertsEnabled && isConfirmedIntruder,
+              isMonitoringOnly: !alertsEnabled,
               frames: res.consecutive_frames ?? 0,
             });
           } else {
@@ -136,14 +166,14 @@ export const LiveStreamPlayer = () => {
           }
 
           console.log(
-            `%c[ImmunoAI DL]%c [${(res.engine || 'custom').toUpperCase()}] Conf: ${(res.confidence ?? 0)}% | Logit: ${res.logit ?? 'N/A'} | Frames: ${res.consecutive_frames ?? 0}/3 | Latency: ${res.inference_ms ?? 0}ms`,
+            `%c[ImmunoAI DL]%c [${(res.engine || 'custom').toUpperCase()}] Conf: ${(res.confidence ?? 0)}% | Logit: ${res.logit ?? 'N/A'} | Frames: ${res.consecutive_frames ?? 0}/3 | Mode: ${alertsEnabled ? 'ALERT_ACTIVE' : 'MONITOR_ONLY'}`,
             'color: #f97316; font-weight: bold;',
             'color: #22c55e; font-weight: 500;'
           );
         }
 
-        // Fail-safe immediate alert trigger if confirmed by 3 continuous frames
-        if (res?.alert_triggered && res?.new_incident) {
+        // Fail-safe alert trigger if confirmed by 3 continuous frames (ONLY when alertsEnabled is true)
+        if (alertsEnabled && res?.alert_triggered && res?.new_incident) {
           triggerIntruderAlert(res.new_incident);
         }
       } catch (err) {
@@ -154,7 +184,7 @@ export const LiveStreamPlayer = () => {
     }, 500); // 500ms (~2 FPS): 3 continuous frames = 1.5s fast detection window!
 
     return () => clearInterval(interval);
-  }, [protectionMode, hasCameraAccess, triggerIntruderAlert]);
+  }, [protectionMode, alertsEnabled, hasCameraAccess, triggerIntruderAlert]);
 
   // Clear live box if protection mode disarmed
   useEffect(() => {
@@ -201,8 +231,9 @@ export const LiveStreamPlayer = () => {
             h: liveBox.h,
             label: `${liveBox.label} (${liveBox.frames}/3)`,
             confidence: liveBox.confidence,
-            trackingId: 'SCAN',
+            trackingId: liveBox.isMonitoringOnly ? 'MONITOR' : 'SCAN',
             isConfirmed: liveBox.isConfirmed,
+            isMonitoringOnly: liveBox.isMonitoringOnly,
           },
         ]
       : [];
@@ -213,7 +244,10 @@ export const LiveStreamPlayer = () => {
       <canvas ref={canvasRef} width={640} height={360} style={{ display: 'none' }} />
 
       {/* Stream Container */}
-      <div className={`stream-player-container ${activeAlert ? 'alert-active' : ''}`}>
+      <div
+        className={`stream-player-container ${activeAlert ? 'alert-active' : ''}`}
+        style={{ aspectRatio: `${streamAspectRatio}`, height: 'auto' }}
+      >
         {/* Local Hardware Video Element */}
         {(!activeStream || activeStream.type === 'local') && (
           <video
@@ -222,12 +256,23 @@ export const LiveStreamPlayer = () => {
             autoPlay
             playsInline
             muted
-            onLoadedMetadata={() => {
-              if (videoRef.current) {
-                videoRef.current.play().catch(() => {});
-              }
-            }}
+            onLoadedMetadata={handleLoadedMetadata}
             style={{ display: hasCameraAccess ? 'block' : 'none' }}
+          />
+        )}
+
+        {/* Uploaded Video File Element */}
+        {activeStream?.type === 'video_file' && (
+          <video
+            ref={videoFileRef}
+            src={activeStream.url}
+            className="stream-media video-file-media"
+            autoPlay
+            loop
+            muted
+            playsInline
+            controls
+            onLoadedMetadata={handleLoadedMetadata}
           />
         )}
 
@@ -241,7 +286,12 @@ export const LiveStreamPlayer = () => {
               className="stream-media remote-stream-media"
               crossOrigin="anonymous"
               onError={() => setRemoteStreamError(true)}
-              onLoad={() => setRemoteStreamError(false)}
+              onLoad={(e) => {
+                setRemoteStreamError(false);
+                if (e.target.naturalWidth && e.target.naturalHeight) {
+                  setStreamAspectRatio(e.target.naturalWidth / e.target.naturalHeight);
+                }
+              }}
             />
           ) : (
             <video
@@ -253,6 +303,7 @@ export const LiveStreamPlayer = () => {
               muted
               playsInline
               crossOrigin="anonymous"
+              onLoadedMetadata={handleLoadedMetadata}
               onError={() => setRemoteStreamError(true)}
               onPlay={() => setRemoteStreamError(false)}
             />
@@ -260,7 +311,7 @@ export const LiveStreamPlayer = () => {
         )}
 
         {/* Fallback backdrop while camera is connecting or when camera is offline */}
-        {((!activeStream || activeStream.type === 'local') ? !hasCameraAccess : remoteStreamError) && (
+        {((!activeStream || activeStream.type === 'local') ? !hasCameraAccess : (activeStream?.type === 'remote' ? remoteStreamError : false)) && (
           <div className="stream-poster-viewport direct-camera-backdrop">
             <img
               src="https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?w=1600&auto=format&fit=crop&q=85"
@@ -312,7 +363,13 @@ export const LiveStreamPlayer = () => {
           {displayBoxes.map((box, index) => (
             <div
               key={index}
-              className={`bounding-box ${box.isConfirmed ? 'intruder-box' : 'live-tracking-box'}`}
+              className={`bounding-box ${
+                box.isConfirmed
+                  ? 'intruder-box'
+                  : box.isMonitoringOnly
+                  ? 'monitoring-box'
+                  : 'live-tracking-box'
+              }`}
               style={{
                 left: `${box.x}%`,
                 top: `${box.y}%`,
@@ -326,8 +383,24 @@ export const LiveStreamPlayer = () => {
               <div className="box-corner br"></div>
 
               {/* Tag Header */}
-              <div className={`box-tag ${box.isConfirmed ? 'intruder' : 'tracking'}`}>
-                <span className={box.isConfirmed ? 'pulse-danger' : 'pulse-warning'}></span>
+              <div
+                className={`box-tag ${
+                  box.isConfirmed
+                    ? 'intruder'
+                    : box.isMonitoringOnly
+                    ? 'monitoring'
+                    : 'tracking'
+                }`}
+              >
+                <span
+                  className={
+                    box.isConfirmed
+                      ? 'pulse-danger'
+                      : box.isMonitoringOnly
+                      ? 'pulse-info'
+                      : 'pulse-warning'
+                  }
+                ></span>
                 <strong>{box.label}</strong>
                 <span className="box-conf">{box.confidence}%</span>
               </div>

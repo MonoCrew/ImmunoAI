@@ -1,20 +1,19 @@
 import {
   LayoutGrid,
   Video,
-  Settings,
-  LogOut,
+  Camera,
   ChevronLeft,
   ChevronRight,
-  Cpu,
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
 
 export const Sidebar = ({ activeTab = 'dashboard', onSelectTab, isExpanded, onToggleExpand }) => {
-  const { protectionMode, dlTelemetry, activeEngine, switchEngine } = useSecurity();
+  const { protectionMode } = useSecurity();
 
   const navItems = [
     { id: 'dashboard', icon: LayoutGrid, label: 'Dashboard' },
     { id: 'stream', icon: Video, label: 'Watch Stream' },
+    { id: 'snapshots', icon: Camera, label: 'Snapshots' },
   ];
 
   return (
@@ -62,7 +61,7 @@ export const Sidebar = ({ activeTab = 'dashboard', onSelectTab, isExpanded, onTo
         </button>
       </div>
 
-      {/* Main Navigation Items (Only Dashboard & Watch Stream) */}
+      {/* Main Navigation Items (Dashboard, Watch Stream & Snapshots) */}
       <nav className="sidebar-nav">
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -81,99 +80,6 @@ export const Sidebar = ({ activeTab = 'dashboard', onSelectTab, isExpanded, onTo
           );
         })}
       </nav>
-
-      {/* Live AI Inference Telemetry Box (Testing & Monitoring Widget) */}
-      {isExpanded ? (
-        <div className="sidebar-ai-telemetry-box" title="Live Deep Learning Inference Monitor">
-          <div className="ai-telemetry-header">
-            <div className="ai-pulse-dot-wrap">
-              <span className={`ai-pulse-dot ${protectionMode ? 'active' : ''}`}></span>
-              <span className="ai-telemetry-title">DL Inference</span>
-            </div>
-            <span className={`ai-telemetry-status ${protectionMode ? (dlTelemetry.is_intruder ? 'threat' : 'normal') : ''}`}>
-              {protectionMode ? (dlTelemetry.is_intruder ? 'INTRUDER' : 'NORMAL') : 'STANDBY'}
-            </span>
-          </div>
-
-          {/* Active AI Engine Badge: Custom ImmunoAICNN (PyTorch) */}
-          <div className="ai-engine-selector-bar">
-            <div
-              className="ai-engine-pill active-custom"
-              style={{ width: '100%', textAlign: 'center', cursor: 'default' }}
-              title="ImmunoAICNN — Custom Deep CNN Architecture (Trained from Scratch)"
-            >
-              🔬 ImmunoAICNN (Custom CNN)
-            </div>
-          </div>
-
-          <div className="ai-telemetry-body">
-            <div className="ai-metric-row">
-              <span className="ai-metric-label">Probability</span>
-              <span className="ai-metric-value">{protectionMode ? `${dlTelemetry.confidence}%` : '0.0%'}</span>
-            </div>
-
-            <div className="ai-prob-bar-container" title="Probability Bar (Threshold at 50%)">
-              <div
-                className={`ai-prob-bar-fill ${dlTelemetry.is_intruder ? 'threat' : ''}`}
-                style={{ width: `${protectionMode ? Math.min(100, Math.max(0, dlTelemetry.prob * 100)) : 0}%` }}
-              ></div>
-              <div className="ai-threshold-marker" title="50% Threshold Marker"></div>
-            </div>
-
-            <div className="ai-stats-grid">
-              <div className="ai-stat-item">
-                <span className="stat-k">Logit</span>
-                <span className="stat-v">{protectionMode ? (dlTelemetry.logit > 0 ? `+${dlTelemetry.logit}` : dlTelemetry.logit) : '0'}</span>
-              </div>
-              <div className="ai-stat-item">
-                <span className="stat-k">Frames</span>
-                <span className={`stat-v ${dlTelemetry.consecutive_frames > 0 ? 'highlight' : ''}`}>
-                  {dlTelemetry.consecutive_frames}/{dlTelemetry.required_frames || 3}
-                </span>
-              </div>
-              <div className="ai-stat-item">
-                <span className="stat-k">Latency</span>
-                <span className="stat-v">{dlTelemetry.inference_ms}ms</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div
-          className="sidebar-collapsed-ai-badge"
-          onClick={() => switchEngine()}
-          title={`Engine: ${activeEngine.toUpperCase()} | Click to toggle | Prob: ${dlTelemetry.confidence}%`}
-        >
-          <Cpu size={16} className={protectionMode ? 'text-orange' : 'text-muted'} />
-          <span className="collapsed-engine-tag">{activeEngine.toUpperCase()}</span>
-          <span className="collapsed-prob-text">{protectionMode ? `${Math.round(dlTelemetry.confidence)}%` : 'OFF'}</span>
-        </div>
-      )}
-
-      {/* Footer Navigation (Settings & Logout) */}
-      <div className="sidebar-footer">
-        <button
-          className={`nav-btn footer-btn ${activeTab === 'settings' ? 'active' : ''} ${
-            isExpanded ? 'expanded-btn' : ''
-          }`}
-          title={!isExpanded ? 'Settings' : undefined}
-          type="button"
-          onClick={() => onSelectTab && onSelectTab('settings')}
-        >
-          <Settings size={20} strokeWidth={1.8} className="nav-icon" />
-          {isExpanded && <span className="nav-label">Settings</span>}
-        </button>
-
-        <button
-          className={`nav-btn footer-btn logout-btn ${isExpanded ? 'expanded-btn' : ''}`}
-          title={!isExpanded ? 'Log Out' : undefined}
-          type="button"
-          onClick={() => alert('Security Admin Session is Active')}
-        >
-          <LogOut size={20} strokeWidth={1.8} className="nav-icon" />
-          {isExpanded && <span className="nav-label">Log Out</span>}
-        </button>
-      </div>
     </aside>
   );
 };

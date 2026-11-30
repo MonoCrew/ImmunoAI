@@ -10,11 +10,12 @@ import {
   WifiSpeedCard,
 } from './components/SmartControlCard';
 import { WeatherCard } from './components/WeatherCard';
-import { StreamManagerCard } from './components/StreamManagerCard';
+import { ModelPredictionLogsCard } from './components/ModelPredictionLogsCard';
 import { CapturedIntruders } from './components/CapturedIntruders';
-import { IntruderAlertBanner } from './components/IntruderAlertBanner';
+import { VideoStreamUploadBar } from './components/VideoStreamUploadBar';
 import { WatchStreamView } from './components/WatchStreamView';
 import { SettingsView } from './components/SettingsView';
+import { SnapshotsGalleryView } from './components/SnapshotsGalleryView';
 import './App.css';
 
 function DashboardContent() {
@@ -32,9 +33,6 @@ function DashboardContent() {
 
   return (
     <div className={`dashboard-wrapper ${isDarkMode ? 'dark-theme' : 'light-theme'}`}>
-      {/* Floating Intruder Emergency Alert Toast */}
-      <IntruderAlertBanner />
-
       {/* Main App Container Box */}
       <div className="dashboard-container">
         {/* Left Navigation Sidebar (Expandable / Collapsible) */}
@@ -58,6 +56,9 @@ function DashboardContent() {
           {activeTab === 'stream' ? (
             /* Dedicated Watch Stream View */
             <WatchStreamView />
+          ) : activeTab === 'snapshots' ? (
+            /* Dedicated Historical Snapshots Gallery View */
+            <SnapshotsGalleryView onBackToDashboard={() => setActiveTab('dashboard')} />
           ) : activeTab === 'settings' ? (
             /* Functional Settings View */
             <SettingsView />
@@ -69,7 +70,10 @@ function DashboardContent() {
                 {/* Live Surveillance Video Player (Direct System Camera) */}
                 <LiveStreamPlayer />
 
-                {/* Captured Intruders Snapshot Gallery (Replaces Calendar, Schedule, Members) */}
+                {/* Video Stream Test & Upload Bar (Shifted cleanly between Stream and Snapshots) */}
+                <VideoStreamUploadBar />
+
+                {/* Captured Intruders Snapshot Gallery (Single-row pinned at bottom) */}
                 <CapturedIntruders />
               </section>
 
@@ -91,8 +95,8 @@ function DashboardContent() {
                   {/* Card 5: Weather Updates & 5-Day Forecast (IndexedDB Cached) */}
                   <WeatherCard />
 
-                  {/* Card 6: Stream & Remote Feed Manager */}
-                  <StreamManagerCard />
+                  {/* Card 6: Model Prediction Logs (Custom CNN live inference) */}
+                  <ModelPredictionLogsCard />
                 </div>
               </aside>
             </main>

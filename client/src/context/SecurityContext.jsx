@@ -22,6 +22,27 @@ export const SecurityProvider = ({ children }) => {
   // Core: Protection Mode (The central check requested by user)
   const [protectionMode, setProtectionModeState] = useState(false);
 
+  // Alert Generation Mode: Mode 1 (Monitoring Only) vs Mode 2 (Alerts & Capture)
+  const [alertsEnabled, setAlertsEnabledState] = useState(() => {
+    try {
+      const saved = localStorage.getItem('immunoai_alerts_enabled');
+      return saved !== null ? JSON.parse(saved) : true;
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleAlertsEnabled = useCallback(() => {
+    playClickSound();
+    setAlertsEnabledState((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('immunoai_alerts_enabled', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
   // Active Camera selection
   const [activeCameraId, setActiveCameraId] = useState('cam1');
 
@@ -251,10 +272,74 @@ export const SecurityProvider = ({ children }) => {
     }
   };
 
+  // Uploaded Test Video State
+  const [uploadedVideo, setUploadedVideo] = useState(null);
+
+  const loadVideoFile = (file) => {
+    playClickSound();
+    if (!file) return null;
+    if (uploadedVideo?.url) {
+      URL.revokeObjectURL(uploadedVideo.url);
+    }
+    const objectUrl = URL.createObjectURL(file);
+    const videoStreamObj = {
+      id: 'uploaded_video_stream',
+      name: file.name,
+      type: 'video_file',
+      url: objectUrl,
+      size: file.size,
+      sizeFormatted: (file.size / (1024 * 1024)).toFixed(2) + ' MB',
+      location: 'Uploaded Local Video (Test Feed)',
+      isUploaded: true,
+      addedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    };
+
+    setUploadedVideo({
+      file,
+      name: file.name,
+      size: (file.size / (1024 * 1024)).toFixed(2) + ' MB',
+      url: objectUrl,
+    });
+
+    setStreamList((prev) => {
+      const filtered = prev.filter((s) => s.id !== 'uploaded_video_stream');
+      return [videoStreamObj, ...filtered];
+    });
+
+    setActiveStreamId('uploaded_video_stream');
+    return videoStreamObj;
+  };
+
+  const clearUploadedVideo = () => {
+    playClickSound();
+    if (uploadedVideo?.url) {
+      URL.revokeObjectURL(uploadedVideo.url);
+    }
+    setUploadedVideo(null);
+    setStreamList((prev) => prev.filter((s) => s.id !== 'uploaded_video_stream'));
+    if (activeStreamId === 'uploaded_video_stream') {
+      setActiveStreamId('local_device');
+    }
+  };
+
   const activeStream = streamList.find((s) => s.id === activeStreamId) || streamList[0] || DEFAULT_STREAMS[0];
 
-  // Real Captured Intruders Snapshot Gallery (Starts 100% empty, populated only by real camera captures)
+  // Real Captured Intruders Snapshot Gallery (Fetched automatically from server/snapshots)
   const [capturedIntruders, setCapturedIntruders] = useState([]);
+  const [snapshotSearchQuery, setSnapshotSearchQuery] = useState('');
+
+  const refreshSnapshots = useCallback(async () => {
+    try {
+      const snaps = await apiGetSnapshots();
+      if (Array.isArray(snaps)) {
+        setCapturedIntruders(snaps);
+        return snaps;
+      }
+    } catch (err) {
+      console.warn('Failed to refresh snapshots from folder:', err);
+    }
+    return [];
+  }, []);
 
   // AI Engine State ('custom' = ImmunoAICNN Custom PyTorch CNN)
   const [activeEngine, setActiveEngine] = useState('custom');
@@ -304,21 +389,45 @@ export const SecurityProvider = ({ children }) => {
       setActiveEngine(data.engine);
     }
 
-    setDlTelemetry((prev) => ({
-      prob: probVal,
-      confidence: confPercent,
-      logit: data.logit || 0,
-      is_intruder: Boolean(isAlert),
-      consecutive_frames: count,
-      required_frames: data.required_frames || 3,
-      in_cooldown: Boolean(data.in_cooldown),
-      cooldown_remaining_seconds: data.cooldown_remaining_seconds || 0,
-      inference_ms: data.inference_ms || 18,
-      engine: data.engine || prev.engine || 'custom',
-      model: data.model || prev.model || 'ImmunoAICNN (PyTorch)',
-      ai_service_online: data.ai_service_online !== undefined ? data.ai_service_online : true,
-      lastUpdated: Date.now(),
-    }));
+    setDlTelemetry((prev) => {
+      const newEntry = {
+        id: `${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+        time: nowTime,
+        engine: engTag,
+        prob: confPercent,
+        logit: data.logit !== undefined ? data.logit : 0,
+        frames: count,
+        requiredFrames: data.required_frames || 3,
+        isAlert: Boolean(isAlert),
+        latency: data.inference_ms || 18,
+        inCooldown: Boolean(data.in_cooldown),
+        raw: logLine,
+      };
+
+      const existingLogs = prev.recentLogs || [];
+      const updatedLogs = [newEntry, ...existingLogs.slice(0, 49)];
+
+      return {
+        prob: probVal,
+        confidence: confPercent,
+        logit: data.logit || 0,
+        is_intruder: Boolean(isAlert),
+        consecutive_frames: count,
+        required_frames: data.required_frames || 3,
+        in_cooldown: Boolean(data.in_cooldown),
+        cooldown_remaining_seconds: data.cooldown_remaining_seconds || 0,
+        inference_ms: data.inference_ms || 18,
+        engine: data.engine || prev.engine || 'custom',
+        model: data.model || prev.model || 'ImmunoAICNN (PyTorch)',
+        ai_service_online: data.ai_service_online !== undefined ? data.ai_service_online : true,
+        recentLogs: updatedLogs,
+        lastUpdated: Date.now(),
+      };
+    });
+  };
+
+  const clearDlLogs = () => {
+    setDlTelemetry((prev) => ({ ...prev, recentLogs: [] }));
   };
 
   // Backend connection status
@@ -419,7 +528,7 @@ export const SecurityProvider = ({ children }) => {
 
   // Trigger Intruder Alert Handler with 5s Auto-Acknowledgement
   const triggerIntruderAlert = useCallback((detection) => {
-    if (!protectionMode) {
+    if (!protectionMode || !alertsEnabled) {
       return;
     }
 
@@ -499,7 +608,7 @@ export const SecurityProvider = ({ children }) => {
       box: detection?.box || [30, 20, 35, 60],
     };
     setCapturedIntruders((prev) => [newSnapshot, ...prev]);
-  }, [protectionMode, activeCameraId, cameras, dismissAlert]);
+  }, [protectionMode, alertsEnabled, activeCameraId, cameras, dismissAlert]);
 
   // Add Enrolled Member
   const addMember = (memberData) => {
@@ -528,10 +637,7 @@ export const SecurityProvider = ({ children }) => {
           fps: res.data?.fps || 30,
           model: res.data?.model || 'ImmunoAICNN (PyTorch)',
         });
-        const snaps = await apiGetSnapshots();
-        if (mounted && Array.isArray(snaps)) {
-          setCapturedIntruders(snaps);
-        }
+        await refreshSnapshots();
         const engData = await apiGetEngine();
         if (mounted && engData?.active_engine) {
           setActiveEngine(engData.active_engine);
@@ -579,6 +685,8 @@ export const SecurityProvider = ({ children }) => {
       value={{
         protectionMode,
         toggleProtectionMode,
+        alertsEnabled,
+        toggleAlertsEnabled,
         activeCameraId,
         setActiveCameraId,
         activeCamera,
@@ -610,13 +718,20 @@ export const SecurityProvider = ({ children }) => {
         activeStream,
         addRemoteStream,
         removeStream,
+        uploadedVideo,
+        loadVideoFile,
+        clearUploadedVideo,
         capturedIntruders,
         setCapturedIntruders,
+        snapshotSearchQuery,
+        setSnapshotSearchQuery,
+        refreshSnapshots,
         backendStatus,
         confidenceThreshold,
         setConfidenceThreshold,
         dlTelemetry,
         updateDlTelemetry,
+        clearDlLogs,
         activeEngine,
         switchEngine,
       }}

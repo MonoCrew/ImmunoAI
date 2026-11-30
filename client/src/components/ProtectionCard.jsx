@@ -1,8 +1,14 @@
-import { Shield, ShieldAlert } from 'lucide-react';
+import { Shield, ShieldAlert, Bell, Eye } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
 
 export const ProtectionCard = () => {
-  const { protectionMode, toggleProtectionMode, activeAlert } = useSecurity();
+  const {
+    protectionMode,
+    toggleProtectionMode,
+    activeAlert,
+    alertsEnabled,
+    toggleAlertsEnabled,
+  } = useSecurity();
 
   return (
     <div
@@ -30,8 +36,38 @@ export const ProtectionCard = () => {
       <div className="card-main-info">
         <div className="card-device-name">Protection Mode</div>
         <div className="card-subtext">
-          {protectionMode ? 'Intruder Detection Active' : 'Standby • Protection Off'}
+          {!protectionMode
+            ? 'Standby • Protection Off'
+            : alertsEnabled
+            ? 'Active Defense • Alerts & Snapshots ON'
+            : 'Monitoring Mode • Detection Only'}
         </div>
+      </div>
+
+      {/* Embedded Alert Mode Toggle Button (No extra outer UI, purely inside the card) */}
+      <div className="card-alert-toggle-row" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className={`card-alert-mode-btn ${alertsEnabled ? 'btn-alerts-on' : 'btn-monitor-only'}`}
+          onClick={toggleAlertsEnabled}
+          title={
+            alertsEnabled
+              ? 'Mode 2: Active Alerts & Capture Active (Click to switch to Monitoring Only)'
+              : 'Mode 1: Monitoring Only (Click to switch to Alerts & Snapshots)'
+          }
+        >
+          {alertsEnabled ? (
+            <>
+              <Bell size={12} className="alert-btn-icon" />
+              <span>Alerts & Capture: ON</span>
+            </>
+          ) : (
+            <>
+              <Eye size={12} className="alert-btn-icon" />
+              <span>Monitoring Only (Silent)</span>
+            </>
+          )}
+        </button>
       </div>
 
       {/* Pill Toggle Switch */}

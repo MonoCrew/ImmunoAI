@@ -2,9 +2,15 @@ import { useState } from 'react';
 import {
   Sun,
   Moon,
-  Bell,
+  Settings,
+  X,
+  Search,
+  RefreshCw,
   ShieldCheck,
   ShieldAlert,
+  Shield,
+  Sliders,
+  Info,
   Users,
   ChevronDown
 } from 'lucide-react';
@@ -76,16 +82,32 @@ const CartoonAvatar = ({ type }) => {
 export const Header = ({ isDarkMode, onToggleTheme, activeTab = 'dashboard' }) => {
   const {
     protectionMode,
-    notifications,
+    snapshotSearchQuery,
+    setSnapshotSearchQuery,
+    refreshSnapshots,
+    capturedIntruders,
   } = useSecurity();
 
-  const [showNotifications, setShowNotifications] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showTeamMenu, setShowTeamMenu] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const handleRefreshSnapshots = async () => {
+    setIsRefreshing(true);
+    if (refreshSnapshots) {
+      await refreshSnapshots();
+    }
+    setTimeout(() => {
+      setIsRefreshing(false);
+    }, 600);
+  };
 
   const getPageTitle = () => {
     switch (activeTab) {
       case 'stream':
         return 'Live Surveillance Feed';
+      case 'snapshots':
+        return 'Intrusion Snapshots';
       case 'settings':
         return 'System Configuration';
       default:
@@ -117,22 +139,62 @@ export const Header = ({ isDarkMode, onToggleTheme, activeTab = 'dashboard' }) =
         </div>
       </div>
 
-      {/* Center: Minimal Surveillance Status Pill */}
-      <div className="header-center-status">
-        {protectionMode ? (
-          <div className="status-badge armed">
-            <span className="status-dot pulsing red"></span>
-            <ShieldAlert size={14} />
-            <span className="status-text">Armed</span>
+      {/* Center: Search & Refresh controls when on Snapshots Tab */}
+      {activeTab === 'snapshots' ? (
+        <div className="header-snapshots-controls">
+          <div className="header-snapshots-search-box">
+            <Search size={15} className="header-search-icon" />
+            <input
+              type="text"
+              placeholder="Search snapshots (location, camera, time)..."
+              value={snapshotSearchQuery || ''}
+              onChange={(e) => setSnapshotSearchQuery(e.target.value)}
+              className="header-snapshots-search-input"
+            />
+            {snapshotSearchQuery && (
+              <button
+                type="button"
+                className="header-clear-search-btn"
+                onClick={() => setSnapshotSearchQuery('')}
+                title="Clear search"
+              >
+                <X size={13} />
+              </button>
+            )}
           </div>
-        ) : (
-          <div className="status-badge standby">
-            <span className="status-dot gray"></span>
-            <ShieldCheck size={14} />
-            <span className="status-text">Standby</span>
-          </div>
-        )}
-      </div>
+
+          <button
+            type="button"
+            className={`header-snapshots-refresh-btn ${isRefreshing ? 'spinning' : ''}`}
+            onClick={handleRefreshSnapshots}
+            title="Fetch snapshots from folder"
+          >
+            <RefreshCw size={14} />
+            <span>Refresh</span>
+          </button>
+
+          <span className="header-snapshots-count-badge">
+            {capturedIntruders?.length || 0} Saved
+          </span>
+        </div>
+      ) : (
+        /* Center: Minimal Surveillance Status Pill for other tabs */
+        <div className="header-center-status">
+          {protectionMode ? (
+            <div className="status-badge armed">
+              <span className="status-dot pulsing red"></span>
+              <ShieldAlert size={14} />
+              <span className="status-text">Armed</span>
+            </div>
+          ) : (
+            <div className="status-badge standby">
+              <span className="status-dot gray"></span>
+              <ShieldCheck size={14} />
+              <span className="status-text">Standby</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Right: Actions, Controls & 3 Team Members */}
       <div className="header-right-actions">
@@ -147,56 +209,15 @@ export const Header = ({ isDarkMode, onToggleTheme, activeTab = 'dashboard' }) =
           </button>
         </div>
 
-        {/* Notification Bell */}
-        <div className="notification-wrapper">
-          <button
-            className={`icon-btn ${notifications.length > 0 ? 'has-badge' : ''}`}
-            onClick={() => setShowNotifications(!showNotifications)}
-            title="Intruder Notifications"
-            type="button"
-          >
-            <Bell size={18} />
-            {notifications.length > 0 && (
-              <span className="notification-badge">{notifications.length}</span>
-            )}
-          </button>
-
-          {showNotifications && (
-            <div className="dropdown-menu notification-dropdown">
-              <div className="notification-header">
-                <h4>Surveillance Alerts</h4>
-                {notifications.length > 0 && (
-                  <span className="badge-count">{notifications.length} new</span>
-                )}
-              </div>
-              <div className="notification-list">
-                {notifications.length === 0 ? (
-                  <div className="empty-notifications">
-                    <ShieldCheck size={28} />
-                    <p>No intruder threats detected</p>
-                    <small>System is monitoring perimeter</small>
-                  </div>
-                ) : (
-                  notifications.map((notif, idx) => (
-                    <div key={notif.id || idx} className="notification-item alert">
-                      <div className="notif-icon">🚨</div>
-                      <div className="notif-content">
-                        <div className="notif-title">Intruder Detected</div>
-                        <div className="notif-desc">
-                          {notif.cameraName || 'Main Camera'} • {notif.location || 'Perimeter'}
-                        </div>
-                        <div className="notif-meta">
-                          <span>{notif.timestamp}</span>
-                          <span className="conf-pill">{notif.confidence}% Confidence</span>
-                        </div>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+        {/* Settings Button (Replaces Notification Button) */}
+        <button
+          className="icon-btn header-settings-btn"
+          onClick={() => setShowSettingsModal(true)}
+          title="System Settings"
+          type="button"
+        >
+          <Settings size={18} />
+        </button>
 
         <div className="header-divider-v"></div>
 
@@ -263,6 +284,109 @@ export const Header = ({ isDarkMode, onToggleTheme, activeTab = 'dashboard' }) =
           )}
         </div>
       </div>
+
+      {/* Settings Dialog Modal (Opens from Header Settings Button) */}
+      {showSettingsModal && (
+        <div
+          className="settings-modal-backdrop"
+          onClick={() => setShowSettingsModal(false)}
+        >
+          <div
+            className="settings-modal-dialog"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="settings-dialog-header">
+              <div className="settings-dialog-title">
+                <Settings size={20} className="text-orange" />
+                <h3>System Configuration</h3>
+              </div>
+              <button
+                type="button"
+                className="settings-dialog-close"
+                onClick={() => setShowSettingsModal(false)}
+                title="Close settings"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="settings-dialog-body">
+              <div className="settings-section">
+                <div className="settings-section-header">
+                  <Shield size={16} className="text-orange" />
+                  <h4>Vision & Detection Model</h4>
+                </div>
+                <div className="settings-row">
+                  <div>
+                    <strong>Active Neural Network</strong>
+                    <p>Current deep learning engine running inference</p>
+                  </div>
+                  <span className="settings-tag-pill">ImmunoAICNN (PyTorch)</span>
+                </div>
+                <div className="settings-row">
+                  <div>
+                    <strong>Confirmation Threshold</strong>
+                    <p>Consecutive frames required before triggering intrusion alert</p>
+                  </div>
+                  <span className="settings-value-pill">3 Frames</span>
+                </div>
+              </div>
+
+              <div className="settings-section">
+                <div className="settings-section-header">
+                  <Sliders size={16} className="text-orange" />
+                  <h4>Detection & Alert Preferences</h4>
+                </div>
+                <div className="settings-row">
+                  <div>
+                    <strong>Snapshot Capture</strong>
+                    <p>Automatically save intruder frame to historical snapshot library</p>
+                  </div>
+                  <span className="settings-toggle-badge enabled">Active</span>
+                </div>
+                <div className="settings-row">
+                  <div>
+                    <strong>Audio Siren Alerts</strong>
+                    <p>Sound alarm tone when unauthorized subject is identified</p>
+                  </div>
+                  <span className="settings-toggle-badge enabled">Enabled</span>
+                </div>
+              </div>
+
+              <div className="settings-section">
+                <div className="settings-section-header">
+                  <Info size={16} className="text-orange" />
+                  <h4>Project & Team Information</h4>
+                </div>
+                <div className="settings-row">
+                  <div>
+                    <strong>Project</strong>
+                    <p>Deep Learning Term Project - Autonomous Intruder Defense</p>
+                  </div>
+                  <span className="settings-value-pill">v2.0 Custom CNN</span>
+                </div>
+                <div className="settings-row">
+                  <div>
+                    <strong>Contributors</strong>
+                    <p>Term Project Research & Development Team</p>
+                  </div>
+                  <span className="settings-value-pill">Anam, Maliha, Mohsin</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-dialog-footer">
+              <button
+                type="button"
+                className="settings-dialog-done-btn"
+                onClick={() => setShowSettingsModal(false)}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 };
