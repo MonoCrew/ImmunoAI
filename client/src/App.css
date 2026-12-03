@@ -1738,10 +1738,19 @@
   box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.7);
 }
 
+.inspect-media-frame {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  max-height: 100%;
+  line-height: 0;
+}
+
 .inspect-big-img {
-  width: 100%;
-  height: 100%;
-  max-height: 480px;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 460px;
   object-fit: contain;
   display: block;
 }
@@ -5782,6 +5791,7 @@
 }
 
 .snapshot-modal-media {
+  position: relative;
   border-radius: 14px;
   overflow: hidden;
   background: #090c12;
@@ -5795,9 +5805,12 @@
 }
 
 .modal-preview-img {
-  width: 100%;
-  height: 100%;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 460px;
   object-fit: contain;
+  display: block;
 }
 
 .snapshot-modal-sidebar {

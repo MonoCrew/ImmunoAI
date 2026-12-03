@@ -130,6 +130,14 @@ class ImmunoAICNN(nn.Module):
             nn.Linear(128, num_classes)
         )
 
+        # Spatial Detection Head (YOLO-style Anchor-Free Grid Head: [B, 5, G, G])
+        # Predicts per-cell [objectness_logit, tx, ty, tw, th] trained on COCO person boxes
+        self.detect_head = nn.Sequential(
+            ConvBNSiLU(512, 256, kernel_size=3, stride=1, padding=1),
+            ConvBNSiLU(256, 128, kernel_size=3, stride=1, padding=1),
+            nn.Conv2d(128, 5, kernel_size=1, stride=1, padding=0)
+        )
+
         self._initialize_weights()
 
     def _initialize_weights(self):
@@ -144,7 +152,7 @@ class ImmunoAICNN(nn.Module):
                 if m.bias is not None:
                     nn.init.constant_(m.bias, 0.0)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, return_detections: bool = False):
         x1 = self.stage1(x)
         x2 = self.stage2(x1)
         x3 = self.stage3(x2)
@@ -157,11 +165,126 @@ class ImmunoAICNN(nn.Module):
         pooled = torch.cat([avg_feat, max_feat], dim=1)
 
         logits = self.classifier(pooled)
+        if return_detections:
+            det_grid = self.detect_head(x5)
+            return logits, det_grid
         return logits
 
 
 # Alias for clarity
 ImmunoYoloCNN = ImmunoAICNN
+
+
+def nms_xyxy(boxes: torch.Tensor, scores: torch.Tensor, iou_threshold: float = 0.45) -> torch.Tensor:
+    """Pure-PyTorch Non-Maximum Suppression on [N, 4] (x1, y1, x2, y2) boxes."""
+    if boxes.numel() == 0:
+        return torch.empty((0,), dtype=torch.long, device=boxes.device)
+
+    x1 = boxes[:, 0]
+    y1 = boxes[:, 1]
+    x2 = boxes[:, 2]
+    y2 = boxes[:, 3]
+    areas = (x2 - x1).clamp(min=0) * (y2 - y1).clamp(min=0)
+
+    order = scores.argsort(descending=True)
+    keep = []
+
+    while order.numel() > 0:
+        i = order[0].item()
+        keep.append(i)
+        if order.numel() == 1:
+            break
+
+        rest = order[1:]
+        xx1 = torch.maximum(x1[i], x1[rest])
+        yy1 = torch.maximum(y1[i], y1[rest])
+        xx2 = torch.minimum(x2[i], x2[rest])
+        yy2 = torch.minimum(y2[i], y2[rest])
+
+        inter = (xx2 - xx1).clamp(min=0) * (yy2 - yy1).clamp(min=0)
+        union = areas[i] + areas[rest] - inter + 1e-6
+        iou = inter / union
+        order = rest[iou <= iou_threshold]
+
+    return torch.tensor(keep, dtype=torch.long, device=boxes.device)
+
+
+def decode_detections(
+    det_grid: torch.Tensor,
+    score_thresh: float = 0.35,
+    iou_thresh: float = 0.45,
+    max_boxes: int = 10,
+    min_fallback_score: float = 0.15,
+) -> list:
+    """
+    Decodes a single image's spatial detection grid [5, G, G] or [1, 5, G, G]
+    into a list of detections sorted by descending confidence:
+      [{"box": [x_pct, y_pct, w_pct, h_pct], "score": float}, ...]
+    """
+    if det_grid.dim() == 4:
+        det_grid = det_grid[0]
+
+    _, g_h, g_w = det_grid.shape
+    device = det_grid.device
+
+    obj_probs = torch.sigmoid(det_grid[0])  # [G, G]
+    gy = torch.arange(g_h, device=device, dtype=det_grid.dtype).unsqueeze(1).expand(g_h, g_w)
+    gx = torch.arange(g_w, device=device, dtype=det_grid.dtype).unsqueeze(0).expand(g_h, g_w)
+
+    cx = (gx + torch.sigmoid(det_grid[1])) / float(g_w)
+    cy = (gy + torch.sigmoid(det_grid[2])) / float(g_h)
+    bw = torch.sigmoid(det_grid[3])
+    bh = torch.sigmoid(det_grid[4])
+
+    x1 = (cx - bw * 0.5).clamp(0.0, 1.0)
+    y1 = (cy - bh * 0.5).clamp(0.0, 1.0)
+    x2 = (cx + bw * 0.5).clamp(0.0, 1.0)
+    y2 = (cy + bh * 0.5).clamp(0.0, 1.0)
+
+    scores_flat = obj_probs.reshape(-1)
+    boxes_flat = torch.stack([x1, y1, x2, y2], dim=-1).reshape(-1, 4)
+
+    mask = scores_flat >= score_thresh
+    if not mask.any():
+        best_idx = int(scores_flat.argmax().item())
+        best_score = float(scores_flat[best_idx].item())
+        if best_score < min_fallback_score:
+            return []
+        bx1, by1, bx2, by2 = boxes_flat[best_idx].tolist()
+        return [{
+            "box": [
+                round(bx1 * 100.0, 1),
+                round(by1 * 100.0, 1),
+                round(max(1.0, (bx2 - bx1) * 100.0), 1),
+                round(max(1.0, (by2 - by1) * 100.0), 1),
+            ],
+            "score": round(best_score, 4),
+            "confidence": round(best_score * 100.0, 1),
+        }]
+
+    cand_boxes = boxes_flat[mask]
+    cand_scores = scores_flat[mask]
+    keep = nms_xyxy(cand_boxes, cand_scores, iou_threshold=iou_thresh)[:max_boxes]
+
+    results = []
+    for idx in keep.tolist():
+        bx1, by1, bx2, by2 = cand_boxes[idx].tolist()
+        sc = float(cand_scores[idx].item())
+        w_pct = (bx2 - bx1) * 100.0
+        h_pct = (by2 - by1) * 100.0
+        if w_pct < 1.5 or h_pct < 2.0:
+            continue
+        results.append({
+            "box": [
+                round(bx1 * 100.0, 1),
+                round(by1 * 100.0, 1),
+                round(w_pct, 1),
+                round(h_pct, 1),
+            ],
+            "score": round(sc, 4),
+            "confidence": round(sc * 100.0, 1),
+        })
+    return results
 
 
 def get_model(weights_path: str = None, device: str = "cpu") -> ImmunoAICNN:
@@ -171,11 +294,11 @@ def get_model(weights_path: str = None, device: str = "cpu") -> ImmunoAICNN:
         try:
             checkpoint = torch.load(weights_path, map_location=device)
             if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
-                model.load_state_dict(checkpoint["model_state_dict"])
+                model.load_state_dict(checkpoint["model_state_dict"], strict=False)
             elif isinstance(checkpoint, dict) and "state_dict" in checkpoint:
-                model.load_state_dict(checkpoint["state_dict"])
+                model.load_state_dict(checkpoint["state_dict"], strict=False)
             else:
-                model.load_state_dict(checkpoint)
+                model.load_state_dict(checkpoint, strict=False)
             print(f"[ImmunoAI] Loaded trained model weights from: {weights_path}")
         except Exception as e:
             print(f"[ImmunoAI Warning] Could not load weights from {weights_path}: {e}")
@@ -190,9 +313,10 @@ def get_model(weights_path: str = None, device: str = "cpu") -> ImmunoAICNN:
 if __name__ == "__main__":
     dummy = torch.randn(2, 3, 224, 224)
     net = ImmunoAICNN()
-    out = net(dummy)
+    out, det = net(dummy, return_detections=True)
     params = sum(p.numel() for p in net.parameters() if p.requires_grad)
-    print("ImmunoAICNN v2 (YOLO-Inspired) compiled successfully!")
-    print(f"Input shape:  {dummy.shape}")
-    print(f"Output shape: {out.shape}")
+    print("ImmunoAICNN v3 (COCO Dual-Head) compiled successfully!")
+    print(f"Input shape:     {dummy.shape}")
+    print(f"Logits shape:    {out.shape}")
+    print(f"Det Grid shape:  {det.shape}")
     print(f"Trainable Parameters: {params:,} (~{params/1e6:.2f}M)")

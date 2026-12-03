@@ -545,6 +545,12 @@ export const SecurityProvider = ({ children }) => {
     const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const activeCam = cameras.find((c) => c.id === activeCameraId) || cameras[0];
 
+    const primaryBox = detection?.box || [30, 20, 35, 60];
+    const detectedBoxes =
+      Array.isArray(detection?.boxes) && detection.boxes.length > 0
+        ? detection.boxes
+        : [{ box: primaryBox, confidence: detection?.confidence || 96.8 }];
+
     const alertEvent = {
       id: Date.now(),
       cameraId: activeCam.id,
@@ -552,8 +558,9 @@ export const SecurityProvider = ({ children }) => {
       location: activeCam.location,
       confidence: detection?.confidence || 96.8,
       timestamp,
-      box: detection?.box || [150, 100, 220, 340],
-      imageUrl: detection?.imageUrl || null,
+      box: primaryBox,
+      boxes: detectedBoxes,
+      imageUrl: detection?.imageUrl || detection?.image || null,
       message: `Unauthorized Person Detected in ${activeCam.location}!`,
     };
 
@@ -597,17 +604,26 @@ export const SecurityProvider = ({ children }) => {
     setNotifications((prev) => [alertEvent, ...prev]);
 
     // Automatically record snapshot to Captured Intruders Gallery
+    const snapshotId = detection?.id || `snap-${Date.now()}`;
+    const confStr = detection?.confidence
+      ? String(detection.confidence).includes('%')
+        ? detection.confidence
+        : `${detection.confidence}%`
+      : '97.4%';
     const newSnapshot = {
-      id: `snap-${Date.now()}`,
+      id: snapshotId,
       timestamp: `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
       camera: activeCam.name,
-      confidence: `${detection?.confidence || '97.4'}%`,
-      threatLevel: 'Live Breach Detected',
-      image: detection?.imageUrl || 'https://images.unsplash.com/photo-1509114397022-ed747cca3f65?w=600&auto=format&fit=crop&q=80',
-      details: 'Live unauthorized intruder detected by direct system camera feed.',
-      box: detection?.box || [30, 20, 35, 60],
+      confidence: confStr,
+      threatLevel: detection?.threatLevel || 'Live Breach Detected',
+      image: detection?.imageUrl || detection?.image || 'https://images.unsplash.com/photo-1509114397022-ed747cca3f65?w=600&auto=format&fit=crop&q=80',
+      details: detection?.details || 'Live unauthorized intruder detected by direct system camera feed.',
+      box: primaryBox,
+      boxes: detectedBoxes,
     };
-    setCapturedIntruders((prev) => [newSnapshot, ...prev]);
+    setCapturedIntruders((prev) =>
+      prev.some((s) => s.id === snapshotId) ? prev : [newSnapshot, ...prev]
+    );
   }, [protectionMode, alertsEnabled, activeCameraId, cameras, dismissAlert]);
 
   // Add Enrolled Member

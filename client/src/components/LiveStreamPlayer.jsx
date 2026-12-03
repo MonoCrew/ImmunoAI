@@ -31,6 +31,7 @@ export const LiveStreamPlayer = () => {
 
   const [remoteStreamError, setRemoteStreamError] = useState(false);
   const [liveBox, setLiveBox] = useState(null);
+  const [liveBoxes, setLiveBoxes] = useState([]);
   const [streamAspectRatio, setStreamAspectRatio] = useState(16 / 9);
 
   const containerRef = useRef(null);
@@ -75,6 +76,7 @@ export const LiveStreamPlayer = () => {
     if (!protectionMode) return;
 
     let isSending = false;
+    let missedPollCount = 0;
     const interval = setInterval(async () => {
       if (isSending) return;
       try {
@@ -112,7 +114,7 @@ export const LiveStreamPlayer = () => {
 
         let base64Image = null;
         try {
-          base64Image = canvas.toDataURL('image/jpeg', 0.70);
+          base64Image = canvas.toDataURL('image/jpeg', 0.85);
         } catch {
           // If canvas tainted due to CORS on remote stream, proxy it through backend
           if (isRemote && activeStream?.url) {
@@ -140,7 +142,8 @@ export const LiveStreamPlayer = () => {
         // Update Sidebar Live Monitor & Log to Browser Console
         if (res) {
           updateDlTelemetry(res);
-          if (res.is_intruder && res.box) {
+          if (res.is_intruder && (res.box || (Array.isArray(res.boxes) && res.boxes.length > 0))) {
+            missedPollCount = 0;
             const isConfirmedIntruder = (res.consecutive_frames ?? 0) >= 3;
             const boxLabel = !alertsEnabled
               ? isConfirmedIntruder
@@ -150,19 +153,35 @@ export const LiveStreamPlayer = () => {
               ? 'INTRUDER CONFIRMED'
               : 'ANALYZING';
 
-            setLiveBox({
-              x: res.box[0],
-              y: res.box[1],
-              w: res.box[2],
-              h: res.box[3],
-              label: boxLabel,
-              confidence: res.confidence,
-              isConfirmed: alertsEnabled && isConfirmedIntruder,
-              isMonitoringOnly: !alertsEnabled,
-              frames: res.consecutive_frames ?? 0,
-            });
+            const rawBoxes =
+              Array.isArray(res.boxes) && res.boxes.length > 0
+                ? res.boxes
+                : [{ box: res.box, confidence: res.confidence }];
+
+            const mappedBoxes = rawBoxes
+              .filter((item) => Array.isArray(item?.box) && item.box.length === 4)
+              .map((item, idx) => ({
+                x: item.box[0],
+                y: item.box[1],
+                w: item.box[2],
+                h: item.box[3],
+                label: boxLabel,
+                confidence: item.confidence ?? res.confidence,
+                isConfirmed: alertsEnabled && isConfirmedIntruder,
+                isMonitoringOnly: !alertsEnabled,
+                frames: res.consecutive_frames ?? 0,
+                personIndex: idx + 1,
+              }));
+
+            setLiveBoxes(mappedBoxes);
+            setLiveBox(mappedBoxes[0] || null);
           } else {
-            setLiveBox(null);
+            missedPollCount += 1;
+            // Coast existing box briefly over 1 single missed frame to prevent visual blink
+            if (missedPollCount > 1) {
+              setLiveBoxes([]);
+              setLiveBox(null);
+            }
           }
 
           console.log(
@@ -184,11 +203,12 @@ export const LiveStreamPlayer = () => {
     }, 500); // 500ms (~2 FPS): 3 continuous frames = 1.5s fast detection window!
 
     return () => clearInterval(interval);
-  }, [protectionMode, alertsEnabled, hasCameraAccess, triggerIntruderAlert]);
+  }, [protectionMode, alertsEnabled, hasCameraAccess, activeStream, triggerIntruderAlert]);
 
   // Clear live box if protection mode disarmed
   useEffect(() => {
     if (!protectionMode) {
+      setLiveBoxes([]);
       setLiveBox(null);
     }
   }, [protectionMode]);
@@ -207,9 +227,25 @@ export const LiveStreamPlayer = () => {
     }
   };
 
-  // Active displayed bounding boxes (live tracking box + confirmed alert boxes)
+  // Active displayed bounding boxes (live tracking boxes + confirmed alert boxes)
   const displayBoxes =
-    activeAlert && protectionMode
+    protectionMode && liveBoxes.length > 0
+      ? liveBoxes.map((b, idx) => ({
+          x: b.x,
+          y: b.y,
+          w: b.w,
+          h: b.h,
+          label: activeAlert ? 'INTRUDER CONFIRMED' : `${b.label} (${b.frames}/3)`,
+          confidence: b.confidence,
+          trackingId: b.isMonitoringOnly
+            ? `MON-${idx + 1}`
+            : activeAlert
+            ? `${activeAlert.id ? String(activeAlert.id).slice(-4) : 'ALERT'}`
+            : `SCAN-${idx + 1}`,
+          isConfirmed: Boolean(activeAlert) || b.isConfirmed,
+          isMonitoringOnly: !activeAlert && b.isMonitoringOnly,
+        }))
+      : activeAlert && protectionMode
       ? [
           {
             x: activeAlert.box?.[0] ?? 35,

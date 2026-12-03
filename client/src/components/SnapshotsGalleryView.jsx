@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
 import { API_BASE_URL } from '../services/api';
+import { SnapshotBoxesOverlay } from './SnapshotBoxesOverlay';
 
 export const SnapshotsGalleryView = () => {
   const { capturedIntruders, snapshotSearchQuery, refreshSnapshots } = useSecurity();
@@ -20,6 +21,18 @@ export const SnapshotsGalleryView = () => {
       refreshSnapshots();
     }
   }, [refreshSnapshots]);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setSelectedSnapshot(null);
+      }
+    };
+    if (selectedSnapshot) {
+      window.addEventListener('keydown', handleKeyDown);
+    }
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedSnapshot]);
 
   const resolveImageUrl = (img) => {
     if (!img) return 'https://images.unsplash.com/photo-1509114397022-ed747cca3f65?w=600&auto=format&fit=crop&q=80';
@@ -171,11 +184,14 @@ export const SnapshotsGalleryView = () => {
 
             <div className="snapshot-modal-body">
               <div className="snapshot-modal-media">
-                <img
-                  src={resolveImageUrl(selectedSnapshot.image || selectedSnapshot.imageUrl)}
-                  alt="Inspection Target"
-                  className="modal-preview-img"
-                />
+                <div className="inspect-media-frame">
+                  <img
+                    src={resolveImageUrl(selectedSnapshot.image || selectedSnapshot.imageUrl)}
+                    alt="Inspection Target"
+                    className="modal-preview-img"
+                  />
+                  <SnapshotBoxesOverlay snapshot={selectedSnapshot} />
+                </div>
               </div>
 
               <div className="snapshot-modal-sidebar">

@@ -213,3 +213,28 @@ export const createAlertWebSocket = (onAlertReceived, onStatusChange) => {
     },
   };
 };
+
+// Normalize single or multi-target bounding boxes from a snapshot/alert payload
+export const normalizeSnapshotBoxes = (snap) => {
+  if (!snap) return [];
+  const defaultConf = snap.confidence ?? '96.8%';
+  const fmtConf = (c) => (String(c).includes('%') ? String(c) : `${c}%`);
+
+  if (Array.isArray(snap.boxes) && snap.boxes.length > 0) {
+    const valid = snap.boxes
+      .map((entry) => {
+        if (Array.isArray(entry) && entry.length === 4) {
+          return { box: entry, confidence: fmtConf(defaultConf) };
+        }
+        if (entry && Array.isArray(entry.box) && entry.box.length === 4) {
+          return { box: entry.box, confidence: fmtConf(entry.confidence ?? defaultConf) };
+        }
+        return null;
+      })
+      .filter(Boolean);
+    if (valid.length > 0) return valid;
+  }
+
+  const single = Array.isArray(snap.box) && snap.box.length === 4 ? snap.box : [30, 20, 35, 60];
+  return [{ box: single, confidence: fmtConf(defaultConf) }];
+};

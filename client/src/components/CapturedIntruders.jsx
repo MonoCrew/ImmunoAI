@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
 import { API_BASE_URL } from '../services/api';
+import { SnapshotBoxesOverlay } from './SnapshotBoxesOverlay';
 
 export const CapturedIntruders = () => {
   const { capturedIntruders, refreshSnapshots, alertsEnabled } = useSecurity();
@@ -57,15 +58,6 @@ export const CapturedIntruders = () => {
 
   // Strictly show only one single row of the most recent snapshots (up to 4 items)
   const recentSnapshots = capturedIntruders.slice(0, 4);
-
-  // Parse bounding box coordinates safely
-  const getBoxCoords = (snap) => {
-    if (!snap || !snap.box) return [30, 20, 35, 60];
-    if (Array.isArray(snap.box) && snap.box.length === 4) {
-      return snap.box;
-    }
-    return [30, 20, 35, 60];
-  };
 
   return (
     <div className="captured-intruders-card single-row-pinned">
@@ -206,35 +198,14 @@ export const CapturedIntruders = () => {
                   <span>IMMUNOAI SURVEILLANCE EVIDENCE</span>
                 </div>
 
-                <img
-                  src={resolveImageUrl(selectedSnapshot.image || selectedSnapshot.imageUrl)}
-                  alt="Captured Intruder Evidence"
-                  className="inspect-big-img"
-                />
-
-                {/* Dynamically positioned Bounding Box based on actual model prediction */}
-                {(() => {
-                  const [bx, by, bw, bh] = getBoxCoords(selectedSnapshot);
-                  return (
-                    <div
-                      className="inspect-bounding-box-dynamic"
-                      style={{
-                        left: `${bx}%`,
-                        top: `${by}%`,
-                        width: `${bw}%`,
-                        height: `${bh}%`,
-                      }}
-                    >
-                      <div className="inspect-box-corner tl"></div>
-                      <div className="inspect-box-corner tr"></div>
-                      <div className="inspect-box-corner bl"></div>
-                      <div className="inspect-box-corner br"></div>
-                      <span className="inspect-box-tag-dynamic">
-                        TARGET CONFIRMED ({selectedSnapshot.confidence})
-                      </span>
-                    </div>
-                  );
-                })()}
+                <div className="inspect-media-frame">
+                  <img
+                    src={resolveImageUrl(selectedSnapshot.image || selectedSnapshot.imageUrl)}
+                    alt="Captured Intruder Evidence"
+                    className="inspect-big-img"
+                  />
+                  <SnapshotBoxesOverlay snapshot={selectedSnapshot} />
+                </div>
 
                 <div className="inspect-image-watermark">
                   <MapPin size={12} />

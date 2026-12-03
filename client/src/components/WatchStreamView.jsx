@@ -11,6 +11,7 @@ import {
   Play,
 } from 'lucide-react';
 import { useSecurity } from '../context/useSecurity';
+import { normalizeSnapshotBoxes } from '../services/api';
 
 export const WatchStreamView = () => {
   const {
@@ -83,17 +84,15 @@ export const WatchStreamView = () => {
   // Active displayed bounding boxes (from backend alert)
   const displayBoxes =
     activeAlert && protectionMode
-      ? [
-          {
-            x: activeAlert.box?.[0] ?? 35,
-            y: activeAlert.box?.[1] ?? 25,
-            w: activeAlert.box?.[2] ?? 25,
-            h: activeAlert.box?.[3] ?? 50,
-            label: 'INTRUDER',
-            confidence: activeAlert.confidence || '97.2',
-            trackingId: activeAlert.id ? String(activeAlert.id).slice(-4) : '1042',
-          },
-        ]
+      ? normalizeSnapshotBoxes(activeAlert).map((item, idx) => ({
+          x: item.box[0],
+          y: item.box[1],
+          w: item.box[2],
+          h: item.box[3],
+          label: 'INTRUDER',
+          confidence: String(item.confidence).replace('%', ''),
+          trackingId: `${activeAlert.id ? String(activeAlert.id).slice(-4) : '1042'}-${idx + 1}`,
+        }))
       : [];
 
   return (
