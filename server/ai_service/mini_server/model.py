@@ -287,6 +287,141 @@ def decode_detections(
     return results
 
 
+ACTIVITY_CLASSES = [
+    "Walking",
+    "Running",
+    "Crouching/Hiding",
+    "Fallen",
+]
+ALERT_ACTIVITIES = {"Running", "Crouching/Hiding", "Fallen"}
+ACTIVITY_SEVERITY = {
+    "Fallen": 3,
+    "Crouching/Hiding": 2,
+    "Running": 1,
+    "Walking": 0,
+}
+
+
+class ImmunoAIActivityNet(nn.Module):
+    """
+    ImmunoAI Step 2 — Spatio-Temporal Activity Recognition Network.
+    Zero external pretrained models: initializes spatial backbone (stage1..stage5)
+    from our own COCO-trained ImmunoAICNN weights, fuses bounding box geometry,
+    and models motion across T=5 frames with a 2-layer BiGRU + temporal attention.
+
+    Inputs:
+      frames   : [B, T, 3, 128, 128] person crops over recent frames
+      box_geom : [B, T, 4] normalized [bw, bh, aspect_ratio/3, cy]
+    Outputs:
+      logits   : [B, 4] over [Walking, Running, Crouching/Hiding, Fallen]
+    """
+    def __init__(self, num_classes: int = len(ACTIVITY_CLASSES)):
+        super().__init__()
+        self.num_classes = num_classes
+
+        # Same custom CSPDarknet-inspired backbone as ImmunoAICNN (loaded from immunoai_model.pth)
+        self.stage1 = ConvBNSiLU(3, 32, kernel_size=3, stride=2, padding=1)
+        self.stage2 = nn.Sequential(
+            ConvBNSiLU(32, 64, kernel_size=3, stride=2, padding=1),
+            C2fBlock(64, 64, n=1),
+        )
+        self.stage3 = nn.Sequential(
+            ConvBNSiLU(64, 128, kernel_size=3, stride=2, padding=1),
+            C2fBlock(128, 128, n=2),
+        )
+        self.stage4 = nn.Sequential(
+            ConvBNSiLU(128, 256, kernel_size=3, stride=2, padding=1),
+            C2fBlock(256, 256, n=2),
+        )
+        self.stage5 = nn.Sequential(
+            ConvBNSiLU(256, 512, kernel_size=3, stride=2, padding=1),
+            SPPFBlock(512, 512, k=5),
+        )
+
+        self.avg_pool = nn.AdaptiveAvgPool2d((1, 1))
+        self.max_pool = nn.AdaptiveMaxPool2d((1, 1))
+
+        # Bounding box posture geometry encoder [bw, bh, aspect_ratio_norm, cy]
+        self.geom_proj = nn.Sequential(
+            nn.Linear(4, 32),
+            nn.SiLU(inplace=True),
+            nn.Linear(32, 64),
+            nn.SiLU(inplace=True),
+        )
+
+        # Fuse visual (1024-dim) + box geometry (64-dim) per frame -> 256-dim
+        self.frame_proj = nn.Sequential(
+            nn.Dropout(p=0.3),
+            nn.Linear(512 * 2 + 64, 256),
+            nn.SiLU(inplace=True),
+        )
+
+        # Bidirectional temporal GRU across sequence T
+        self.temporal_gru = nn.GRU(
+            input_size=256,
+            hidden_size=192,
+            num_layers=2,
+            batch_first=True,
+            bidirectional=True,
+            dropout=0.25,
+        )
+
+        # Temporal attention pooling across T frames
+        self.attn = nn.Sequential(
+            nn.Linear(384, 64),
+            nn.Tanh(),
+            nn.Linear(64, 1),
+        )
+
+        # 4-Class Activity Head
+        self.head = nn.Sequential(
+            nn.Dropout(p=0.35),
+            nn.Linear(384, 128),
+            nn.SiLU(inplace=True),
+            nn.Dropout(p=0.2),
+            nn.Linear(128, num_classes),
+        )
+
+        self._initialize_weights()
+
+    def _initialize_weights(self):
+        for m in self.modules():
+            if isinstance(m, nn.Conv2d):
+                nn.init.kaiming_normal_(m.weight, mode="fan_out", nonlinearity="relu")
+            elif isinstance(m, nn.BatchNorm2d):
+                nn.init.constant_(m.weight, 1.0)
+                nn.init.constant_(m.bias, 0.0)
+            elif isinstance(m, nn.Linear):
+                nn.init.kaiming_uniform_(m.weight, nonlinearity="relu")
+                if m.bias is not None:
+                    nn.init.constant_(m.bias, 0.0)
+
+    def encode_frames(self, frames: torch.Tensor) -> torch.Tensor:
+        """Runs spatial backbone stage1..stage5 on [N, 3, H, W] -> [N, 1024]."""
+        x = self.stage1(frames)
+        x = self.stage2(x)
+        x = self.stage3(x)
+        x = self.stage4(x)
+        x = self.stage5(x)
+        pooled = torch.cat([self.avg_pool(x), self.max_pool(x)], dim=1)
+        return pooled.flatten(1)
+
+    def forward(self, frames: torch.Tensor, box_geom: torch.Tensor) -> torch.Tensor:
+        b, t, c, h, w = frames.shape
+        flat_frames = frames.reshape(b * t, c, h, w)
+        flat_geom = box_geom.reshape(b * t, -1)
+
+        vis_feat = self.encode_frames(flat_frames)        # [B*T, 1024]
+        geom_feat = self.geom_proj(flat_geom)             # [B*T, 64]
+        fused = self.frame_proj(torch.cat([vis_feat, geom_feat], dim=1))
+        seq = fused.reshape(b, t, -1)                     # [B, T, 256]
+
+        gru_out, _ = self.temporal_gru(seq)               # [B, T, 384]
+        attn_w = torch.softmax(self.attn(gru_out), dim=1) # [B, T, 1]
+        context = (gru_out * attn_w).sum(dim=1)           # [B, 384]
+        return self.head(context)
+
+
 def get_model(weights_path: str = None, device: str = "cpu") -> ImmunoAICNN:
     """Factory function to instantiate ImmunoAICNN and load weights if available"""
     model = ImmunoAICNN()
@@ -320,3 +455,8 @@ if __name__ == "__main__":
     print(f"Logits shape:    {out.shape}")
     print(f"Det Grid shape:  {det.shape}")
     print(f"Trainable Parameters: {params:,} (~{params/1e6:.2f}M)")
+
+    act_net = ImmunoAIActivityNet()
+    act_out = act_net(torch.randn(2, 5, 3, 128, 128), torch.randn(2, 5, 4))
+    act_params = sum(p.numel() for p in act_net.parameters() if p.requires_grad)
+    print(f"\nImmunoAIActivityNet compiled successfully! Output: {act_out.shape} | Params: {act_params:,} (~{act_params/1e6:.2f}M)")

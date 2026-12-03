@@ -227,7 +227,13 @@ export const normalizeSnapshotBoxes = (snap) => {
           return { box: entry, confidence: fmtConf(defaultConf) };
         }
         if (entry && Array.isArray(entry.box) && entry.box.length === 4) {
-          return { box: entry.box, confidence: fmtConf(entry.confidence ?? defaultConf) };
+          return {
+            box: entry.box,
+            confidence: fmtConf(entry.confidence ?? defaultConf),
+            ...(entry.activity ? { activity: entry.activity } : {}),
+            ...(entry.activity_confidence !== undefined ? { activity_confidence: entry.activity_confidence } : {}),
+            ...(entry.is_alert_activity !== undefined ? { is_alert_activity: entry.is_alert_activity } : {}),
+          };
         }
         return null;
       })

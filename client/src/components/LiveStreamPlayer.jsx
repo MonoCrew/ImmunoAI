@@ -145,33 +145,53 @@ export const LiveStreamPlayer = () => {
           if (res.is_intruder && (res.box || (Array.isArray(res.boxes) && res.boxes.length > 0))) {
             missedPollCount = 0;
             const isConfirmedIntruder = (res.consecutive_frames ?? 0) >= 3;
-            const boxLabel = !alertsEnabled
-              ? isConfirmedIntruder
-                ? 'PERSON TRACKED'
-                : 'MONITORING'
-              : isConfirmedIntruder
-              ? 'INTRUDER CONFIRMED'
-              : 'ANALYZING';
+            const hasActivityModel = Boolean(res.has_activity_model);
 
             const rawBoxes =
               Array.isArray(res.boxes) && res.boxes.length > 0
                 ? res.boxes
-                : [{ box: res.box, confidence: res.confidence }];
+                : [{ box: res.box, confidence: res.confidence, activity: res.activity }];
 
             const mappedBoxes = rawBoxes
               .filter((item) => Array.isArray(item?.box) && item.box.length === 4)
-              .map((item, idx) => ({
-                x: item.box[0],
-                y: item.box[1],
-                w: item.box[2],
-                h: item.box[3],
-                label: boxLabel,
-                confidence: item.confidence ?? res.confidence,
-                isConfirmed: alertsEnabled && isConfirmedIntruder,
-                isMonitoringOnly: !alertsEnabled,
-                frames: res.consecutive_frames ?? 0,
-                personIndex: idx + 1,
-              }));
+              .map((item, idx) => {
+                const actName = item.activity || res.activity;
+                const isThreatAct = hasActivityModel
+                  ? item.is_alert_activity !== undefined
+                    ? Boolean(item.is_alert_activity)
+                    : actName !== 'Walking'
+                  : true;
+
+                let boxLabel;
+                if (hasActivityModel && actName) {
+                  boxLabel = actName.toUpperCase();
+                } else {
+                  boxLabel = !alertsEnabled
+                    ? isConfirmedIntruder
+                      ? 'PERSON TRACKED'
+                      : 'MONITORING'
+                    : isConfirmedIntruder
+                    ? 'INTRUDER CONFIRMED'
+                    : 'ANALYZING';
+                }
+
+                return {
+                  x: item.box[0],
+                  y: item.box[1],
+                  w: item.box[2],
+                  h: item.box[3],
+                  label: boxLabel,
+                  confidence:
+                    hasActivityModel && item.activity_confidence !== undefined
+                      ? item.activity_confidence
+                      : item.confidence ?? res.confidence,
+                  isConfirmed: isThreatAct && alertsEnabled && isConfirmedIntruder,
+                  isMonitoringOnly: !alertsEnabled || !isThreatAct,
+                  isThreatActivity: isThreatAct,
+                  frames: isThreatAct ? res.consecutive_frames ?? 0 : 0,
+                  personIndex: idx + 1,
+                };
+              });
 
             setLiveBoxes(mappedBoxes);
             setLiveBox(mappedBoxes[0] || null);
@@ -185,7 +205,7 @@ export const LiveStreamPlayer = () => {
           }
 
           console.log(
-            `%c[ImmunoAI DL]%c [${(res.engine || 'custom').toUpperCase()}] Conf: ${(res.confidence ?? 0)}% | Logit: ${res.logit ?? 'N/A'} | Frames: ${res.consecutive_frames ?? 0}/3 | Mode: ${alertsEnabled ? 'ALERT_ACTIVE' : 'MONITOR_ONLY'}`,
+            `%c[ImmunoAI DL]%c [${(res.engine || 'custom').toUpperCase()}] Conf: ${(res.confidence ?? 0)}% | Act: ${res.activity || 'N/A'} | Frames: ${res.consecutive_frames ?? 0}/3 | Mode: ${alertsEnabled ? 'ALERT_ACTIVE' : 'MONITOR_ONLY'}`,
             'color: #f97316; font-weight: bold;',
             'color: #22c55e; font-weight: 500;'
           );
@@ -235,15 +255,21 @@ export const LiveStreamPlayer = () => {
           y: b.y,
           w: b.w,
           h: b.h,
-          label: activeAlert ? 'INTRUDER CONFIRMED' : `${b.label} (${b.frames}/3)`,
+          label: !b.isThreatActivity
+            ? b.label
+            : activeAlert
+            ? `${b.label} CONFIRMED`
+            : `${b.label} (${b.frames}/3)`,
           confidence: b.confidence,
-          trackingId: b.isMonitoringOnly
+          trackingId: !b.isThreatActivity
+            ? `WALK-${idx + 1}`
+            : b.isMonitoringOnly
             ? `MON-${idx + 1}`
             : activeAlert
             ? `${activeAlert.id ? String(activeAlert.id).slice(-4) : 'ALERT'}`
             : `SCAN-${idx + 1}`,
-          isConfirmed: Boolean(activeAlert) || b.isConfirmed,
-          isMonitoringOnly: !activeAlert && b.isMonitoringOnly,
+          isConfirmed: (Boolean(activeAlert) && b.isThreatActivity) || b.isConfirmed,
+          isMonitoringOnly: (!activeAlert && b.isMonitoringOnly) || !b.isThreatActivity,
         }))
       : activeAlert && protectionMode
       ? [

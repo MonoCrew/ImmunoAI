@@ -181,6 +181,9 @@ function normalizeBoxesList(boxes, fallbackBox, fallbackConfidence) {
           return {
             box: entry.box,
             confidence: entry.confidence ?? fallbackConfidence,
+            ...(entry.activity ? { activity: entry.activity } : {}),
+            ...(entry.activity_confidence !== undefined ? { activity_confidence: entry.activity_confidence } : {}),
+            ...(entry.is_alert_activity !== undefined ? { is_alert_activity: entry.is_alert_activity } : {}),
           };
         }
         return null;
@@ -445,11 +448,11 @@ app.post('/api/detect', async (req, res) => {
     smoothedProb = smoothedProb === 0 && !result.is_intruder ? rawProb : (0.65 * rawProb + 0.35 * smoothedProb);
     const hasDirectHit = Boolean(result.is_intruder);
     const effectiveIntruder = hasDirectHit || (smoothedProb >= confidenceThreshold && lastKnownBox !== null);
+    const isAlertActivity = result.requires_alert !== false;
 
-    // Temporal Smoothing: Intruder tracking across continuous frames
+    // Temporal Smoothing: Person & Threat Activity tracking across continuous frames
     if (effectiveIntruder) {
       consecutiveMisses = 0;
-      consecutiveIntruderFrames += 1;
 
       if (result.box) {
         lastKnownBox = result.box;
@@ -465,75 +468,93 @@ app.post('/api/detect', async (req, res) => {
         result.confidence = Number((result.prob * 100).toFixed(1));
       }
 
-      if (isAlertsActive) {
-        // Mode 2: Active Defense (Alerts & Snapshots ON)
-        if (!isInCooldown) {
-          console.log(`[Detection - Active] 👤 Positive Frame: ${consecutiveIntruderFrames}/${REQUIRED_CONSECUTIVE_FRAMES} (Confidence: ${result.confidence}%)`);
+      if (!isAlertActivity) {
+        // Normal activity (Walking): keep tracking on live stream, do NOT alert or save snapshots
+        consecutiveIntruderFrames = 0;
+        console.log(
+          `[Detection - Normal Activity] 🚶 ${result.activity || 'Walking'} Tracked (${result.activity_confidence || result.confidence}%) — Alerts & Snapshots Suppressed`
+        );
+      } else {
+        consecutiveIntruderFrames += 1;
 
-          // Trigger Intruder Incident ONLY when 3 frames are reached on a direct positive hit
-          if (consecutiveIntruderFrames >= REQUIRED_CONSECUTIVE_FRAMES && hasDirectHit) {
-            alertTriggered = true;
-            cooldownUntil = now + COOLDOWN_DURATION_MS; // Start 5 seconds cooldown
-            consecutiveIntruderFrames = 0; // Reset counter after confirmation
+        if (isAlertsActive) {
+          // Mode 2: Active Defense (Alerts & Snapshots ON for non-Walking threats)
+          if (!isInCooldown) {
+            const actLabel = result.activity || 'INTRUSION';
+            console.log(
+              `[Detection - Active] 🚨 ${actLabel} Frame: ${consecutiveIntruderFrames}/${REQUIRED_CONSECUTIVE_FRAMES} (Conf: ${result.confidence}%)`
+            );
 
-            const timestampStr = `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-            const snapshotFilename = `snap_${now}.jpg`;
+            // Trigger Incident ONLY when 3 frames are reached on a direct positive hit
+            if (consecutiveIntruderFrames >= REQUIRED_CONSECUTIVE_FRAMES && hasDirectHit) {
+              alertTriggered = true;
+              cooldownUntil = now + COOLDOWN_DURATION_MS; // Start 5 seconds cooldown
+              consecutiveIntruderFrames = 0; // Reset counter after confirmation
 
-            const imageUrl = `http://localhost:${PORT}/snapshots/${snapshotFilename}`;
+              const timestampStr = `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+              const snapshotFilename = `snap_${now}.jpg`;
+              const imageUrl = `http://localhost:${PORT}/snapshots/${snapshotFilename}`;
 
-            const primaryBox = result.box || [30, 20, 35, 60];
-            const detectedBoxes = normalizeBoxesList(result.boxes, primaryBox, result.confidence);
-            const targetSummary = detectedBoxes.length > 1 ? `${detectedBoxes.length} intruders` : 'Intruder';
+              const primaryBox = result.box || [30, 20, 35, 60];
+              const detectedBoxes = normalizeBoxesList(result.boxes, primaryBox, result.confidence);
+              const targetSummary = detectedBoxes.length > 1 ? `${detectedBoxes.length} persons` : 'Subject';
+              const detectedActivity = result.activity || 'INTRUSION';
+              const threatLevel = detectedActivity === 'Fallen' ? 'Critical Alert' : 'High Alert';
 
-            newIncident = {
-              id: `snap-${now}`,
-              timestamp: timestampStr,
-              camera: 'Attached System Camera',
-              confidence: `${result.confidence}%`,
-              threatLevel: 'High Alert',
-              image: imageUrl,
-              details: `${targetSummary} confirmed after 3 continuous frames (${result.confidence}% confidence).`,
-              box: primaryBox,
-              boxes: detectedBoxes,
-            };
+              newIncident = {
+                id: `snap-${now}`,
+                timestamp: timestampStr,
+                camera: 'Attached System Camera',
+                confidence: `${result.confidence}%`,
+                activity: detectedActivity,
+                activityConfidence: result.activity_confidence ?? result.confidence,
+                threatLevel,
+                image: imageUrl,
+                details: `${targetSummary} flagged for ${detectedActivity} after 3 continuous frames (${result.confidence}% confidence).`,
+                box: primaryBox,
+                boxes: detectedBoxes,
+              };
 
-            // Save actual intruder snapshot jpg & json metadata to disk
-            try {
-              const cleanBase64 = image.includes(',') ? image.split(',')[1] : image;
-              fs.writeFileSync(path.join(SNAPSHOTS_DIR, snapshotFilename), Buffer.from(cleanBase64, 'base64'));
-              fs.writeFileSync(path.join(SNAPSHOTS_DIR, `snap_${now}.json`), JSON.stringify(newIncident, null, 2));
-            } catch (saveErr) {
-              console.error('[Snapshot Save Error]', saveErr);
+              // Save actual intruder snapshot jpg & json metadata to disk
+              try {
+                const cleanBase64 = image.includes(',') ? image.split(',')[1] : image;
+                fs.writeFileSync(path.join(SNAPSHOTS_DIR, snapshotFilename), Buffer.from(cleanBase64, 'base64'));
+                fs.writeFileSync(path.join(SNAPSHOTS_DIR, `snap_${now}.json`), JSON.stringify(newIncident, null, 2));
+              } catch (saveErr) {
+                console.error('[Snapshot Save Error]', saveErr);
+              }
+
+              incidents.unshift(newIncident);
+
+              // Broadcast alert to React dashboard via WebSocket
+              broadcast({
+                type: 'INTRUDER_DETECTED',
+                id: newIncident.id,
+                confidence: result.confidence,
+                activity: newIncident.activity,
+                activityConfidence: newIncident.activityConfidence,
+                box: newIncident.box,
+                boxes: newIncident.boxes,
+                imageUrl: newIncident.image,
+                threatLevel: newIncident.threatLevel,
+                timestamp: timestampStr,
+                message: `🚨 ${detectedActivity} Confirmed (${result.confidence}%)`,
+              });
+
+              console.log(`\n🚨 [ALERT BROADCAST] ${detectedActivity.toUpperCase()} CONFIRMED (3/3 continuous frames, ${result.confidence}%)!`);
+              console.log(`⏱️ [COOLDOWN] Snapshot cooldown active for next 5 seconds.\n`);
             }
-
-            incidents.unshift(newIncident);
-
-            // Broadcast alert to React dashboard via WebSocket
-            broadcast({
-              type: 'INTRUDER_DETECTED',
-              id: newIncident.id,
-              confidence: result.confidence,
-              box: newIncident.box,
-              boxes: newIncident.boxes,
-              imageUrl: newIncident.image,
-              threatLevel: newIncident.threatLevel,
-              timestamp: timestampStr,
-              message: `🚨 Intruder Confirmed (${result.confidence}%)`,
-            });
-
-            console.log(`\n🚨 [ALERT BROADCAST] INTRUDER CONFIRMED (3/3 continuous frames, ${result.confidence}%)!`);
-            console.log(`⏱️ [COOLDOWN] Snapshot cooldown active for next 5 seconds.\n`);
+          } else {
+            const remainingSec = Math.ceil((cooldownUntil - now) / 1000);
+            console.log(`[Cooldown Active] ${result.activity || 'Threat'} detected, snapshot paused (${remainingSec}s left).`);
           }
         } else {
-          const remainingSec = Math.ceil((cooldownUntil - now) / 1000);
-          console.log(`[Cooldown Active] Intruder detected, but snapshot paused (${remainingSec}s left).`);
+          // Mode 1: Monitoring Only (Silent Surveillance - Display bounding box, NO alerts, NO snapshots saved to disk)
+          if (consecutiveIntruderFrames > REQUIRED_CONSECUTIVE_FRAMES) {
+            consecutiveIntruderFrames = REQUIRED_CONSECUTIVE_FRAMES;
+          }
+          console.log(`[Detection - Monitor Only] 👁️ ${result.activity || 'Person'} Tracked: ${result.confidence}% (Alerts & Snapshots Suppressed)`);
         }
-      } else {
-        // Mode 1: Monitoring Only (Silent Surveillance - Display bounding box, NO alerts, NO snapshots saved to disk)
-        if (consecutiveIntruderFrames > REQUIRED_CONSECUTIVE_FRAMES) {
-          consecutiveIntruderFrames = REQUIRED_CONSECUTIVE_FRAMES;
-        }
-        console.log(`[Detection - Monitor Only] 👁️ Person Tracked: ${result.confidence}% (Alerts & Snapshots Suppressed)`);
       }
     } else {
       consecutiveMisses += 1;

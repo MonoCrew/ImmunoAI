@@ -380,10 +380,15 @@ export const SecurityProvider = ({ children }) => {
     const probVal = data.prob !== undefined ? data.prob : (data.confidence ? data.confidence / 100 : 0);
     const confPercent = (probVal * 100).toFixed(1);
     const count = data.consecutive_frames || 0;
-    const isAlert = data.is_intruder;
+    const hasActivityModel = Boolean(data.has_activity_model);
+    const isPerson = Boolean(data.is_intruder);
+    const requiresAlert = data.requires_alert !== false;
+    const isAlert = isPerson && requiresAlert;
+    const activity = data.activity || (isPerson ? 'INTRUSION' : 'CLEAR');
+    const activityConfidence = data.activity_confidence ?? confPercent;
     const engTag = (data.engine || activeEngine || 'custom').toUpperCase();
 
-    const logLine = `${nowTime} [${engTag}] P:${confPercent}% | C:${count}/3 | ${isAlert ? '🚨POS' : '✅NORM'}`;
+    const logLine = `${nowTime} [${engTag}] P:${confPercent}% | C:${count}/3 | ${activity}`;
 
     if (data.engine && data.engine !== activeEngine) {
       setActiveEngine(data.engine);
@@ -398,7 +403,11 @@ export const SecurityProvider = ({ children }) => {
         logit: data.logit !== undefined ? data.logit : 0,
         frames: count,
         requiredFrames: data.required_frames || 3,
+        isPerson,
         isAlert: Boolean(isAlert),
+        activity,
+        activityConfidence,
+        hasActivityModel,
         latency: data.inference_ms || 18,
         inCooldown: Boolean(data.in_cooldown),
         raw: logLine,
@@ -411,7 +420,11 @@ export const SecurityProvider = ({ children }) => {
         prob: probVal,
         confidence: confPercent,
         logit: data.logit || 0,
-        is_intruder: Boolean(isAlert),
+        is_intruder: isPerson,
+        activity,
+        activity_confidence: activityConfidence,
+        has_activity_model: hasActivityModel,
+        requires_alert: Boolean(isAlert),
         consecutive_frames: count,
         required_frames: data.required_frames || 3,
         in_cooldown: Boolean(data.in_cooldown),
@@ -551,17 +564,19 @@ export const SecurityProvider = ({ children }) => {
         ? detection.boxes
         : [{ box: primaryBox, confidence: detection?.confidence || 96.8 }];
 
+    const detectedActivity = detection?.activity || 'INTRUSION';
     const alertEvent = {
       id: Date.now(),
       cameraId: activeCam.id,
       cameraName: activeCam.name,
       location: activeCam.location,
       confidence: detection?.confidence || 96.8,
+      activity: detectedActivity,
       timestamp,
       box: primaryBox,
       boxes: detectedBoxes,
       imageUrl: detection?.imageUrl || detection?.image || null,
-      message: `Unauthorized Person Detected in ${activeCam.location}!`,
+      message: `${detectedActivity} Detected in ${activeCam.location}!`,
     };
 
     setActiveAlert(alertEvent);
@@ -591,7 +606,7 @@ export const SecurityProvider = ({ children }) => {
     setActivityLog((prev) => [
       {
         id: alertEvent.id,
-        title: `🚨 INTRUDER DETECTED (${alertEvent.confidence}% confidence)`,
+        title: `🚨 ${detectedActivity.toUpperCase()} DETECTED (${alertEvent.confidence}% confidence)`,
         time: timestamp,
         type: 'intruder',
         category: 'alert',
@@ -615,6 +630,7 @@ export const SecurityProvider = ({ children }) => {
       timestamp: `Today, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
       camera: activeCam.name,
       confidence: confStr,
+      activity: detectedActivity,
       threatLevel: detection?.threatLevel || 'Live Breach Detected',
       image: detection?.imageUrl || detection?.image || 'https://images.unsplash.com/photo-1509114397022-ed747cca3f65?w=600&auto=format&fit=crop&q=80',
       details: detection?.details || 'Live unauthorized intruder detected by direct system camera feed.',

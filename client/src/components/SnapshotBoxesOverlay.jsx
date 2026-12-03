@@ -5,14 +5,19 @@ import { normalizeSnapshotBoxes } from '../services/api';
  */
 export const SnapshotBoxesOverlay = ({ snapshot }) => {
   const boxes = normalizeSnapshotBoxes(snapshot);
+  const fallbackAct = snapshot?.activity && snapshot.activity !== 'INTRUSION' ? snapshot.activity.toUpperCase() : null;
   return (
     <>
       {boxes.map((item, idx) => {
         const [bx, by, bw, bh] = item.box;
-        const tagTitle =
-          boxes.length > 1
-            ? `TARGET #${idx + 1} (${item.confidence})`
-            : `TARGET CONFIRMED (${item.confidence})`;
+        const boxAct = item.activity ? item.activity.toUpperCase() : fallbackAct;
+        const tagTitle = boxAct
+          ? boxes.length > 1
+            ? `#${idx + 1} ${boxAct} (${item.confidence})`
+            : `${boxAct} (${item.confidence})`
+          : boxes.length > 1
+          ? `TARGET #${idx + 1} (${item.confidence})`
+          : `TARGET CONFIRMED (${item.confidence})`;
         return (
           <div
             key={idx}

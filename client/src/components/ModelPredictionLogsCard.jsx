@@ -116,7 +116,7 @@ export const ModelPredictionLogsCard = () => {
             {logs.map((log) => (
               <div
                 key={log.id}
-                className={`terminal-log-line ${log.isAlert ? 'threat' : (log.frames > 0 ? 'suspicious' : 'normal')}`}
+                className={`terminal-log-line ${log.isAlert ? 'threat' : (log.isPerson || log.frames > 0 ? 'suspicious' : 'normal')}`}
               >
                 <span className="log-time">{log.time}</span>
                 <span className="log-tag">[{log.engine || 'CNN'}]</span>
@@ -125,8 +125,16 @@ export const ModelPredictionLogsCard = () => {
                 <span className="log-count">
                   C:{log.frames}/{log.requiredFrames || 3}
                 </span>
-                <span className={`log-badge ${log.isAlert ? 'badge-threat' : (log.frames > 0 ? 'badge-warn' : 'badge-norm')}`}>
-                  {log.isAlert ? '🚨 INTRUDER' : (log.frames > 0 ? '⚠️ SUSPICIOUS' : '✅ NORMAL')}
+                <span className={`log-badge ${log.isAlert ? 'badge-threat' : (log.isPerson || log.frames > 0 ? 'badge-warn' : 'badge-norm')}`}>
+                  {log.hasActivityModel && log.isPerson
+                    ? log.isAlert
+                      ? `🚨 ${String(log.activity || 'ALERT').toUpperCase()}`
+                      : `🚶 ${String(log.activity || 'WALKING').toUpperCase()}`
+                    : log.isAlert
+                    ? '🚨 INTRUDER'
+                    : log.frames > 0
+                    ? '⚠️ SUSPICIOUS'
+                    : '✅ NORMAL'}
                 </span>
               </div>
             ))}

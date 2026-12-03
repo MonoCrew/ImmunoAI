@@ -10,6 +10,7 @@ import sys
 import base64
 import io
 import time
+from collections import deque
 from pathlib import Path
 
 import torch
@@ -24,7 +25,14 @@ SAVED_MODEL_DIR = AI_SERVICE_DIR / "saved_model"
 SNAPSHOTS_DIR = AI_SERVICE_DIR.parent / "snapshots"
 SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
 
-from model import ImmunoAICNN, decode_detections
+from model import (
+    ImmunoAICNN,
+    ImmunoAIActivityNet,
+    ACTIVITY_CLASSES,
+    ALERT_ACTIVITIES,
+    ACTIVITY_SEVERITY,
+    decode_detections,
+)
 
 # Device Selection (GPU if available, CPU fallback)
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -54,9 +62,13 @@ def find_custom_weights() -> Path | None:
         if c.exists() and c.is_file():
             return c
 
-    # Scan for any .pth in saved_model
+    # Scan for any non-activity .pth in saved_model
     if SAVED_MODEL_DIR.exists():
-        pths = sorted(list(SAVED_MODEL_DIR.glob("*.pth")), key=lambda p: p.stat().st_mtime, reverse=True)
+        pths = sorted(
+            [p for p in SAVED_MODEL_DIR.glob("*.pth") if "activity" not in p.name.lower()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
         if pths:
             return pths[0]
 
@@ -66,8 +78,8 @@ def find_custom_weights() -> Path | None:
         dl_candidates = [
             downloads / "immunoai_model.pth",
             downloads / "ImmunoAICNN_model.pth",
-            *list(downloads.glob("*immuno*.pth")),
-            *list(downloads.glob("*model*.pth")),
+            *[p for p in downloads.glob("*immuno*.pth") if "activity" not in p.name.lower()],
+            *[p for p in downloads.glob("*model*.pth") if "activity" not in p.name.lower()],
         ]
         for c in dl_candidates:
             if c.exists() and c.is_file():
@@ -76,13 +88,66 @@ def find_custom_weights() -> Path | None:
     return None
 
 
+def find_activity_weights() -> Path | None:
+    """Finds the trained Step 2 activity recognition .pth file."""
+    candidates = [
+        SAVED_MODEL_DIR / "immunoai_activity.pth",
+        SAVED_MODEL_DIR / "immunoai_activity_best.pth",
+        CURRENT_DIR / "immunoai_activity.pth",
+        Path.cwd() / "immunoai_activity.pth",
+    ]
+    for c in candidates:
+        if c.exists() and c.is_file():
+            return c
+
+    if SAVED_MODEL_DIR.exists():
+        pths = sorted(
+            list(SAVED_MODEL_DIR.glob("*activity*.pth")),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if pths:
+            return pths[0]
+
+    downloads = Path.home() / "Downloads"
+    if downloads.exists():
+        dl_pths = sorted(
+            [
+                *list(downloads.glob("immunoai_activity*.pth")),
+                *list(downloads.glob("*activity*.pth")),
+            ],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if dl_pths:
+            return dl_pths[0]
+
+    return None
+
+
 # ==============================================================================
-# ImmunoAICNN Initialization
+# ImmunoAICNN (Step 1) & ImmunoAIActivityNet (Step 2) Initialization
 # ==============================================================================
 custom_model = ImmunoAICNN(num_classes=1)
 custom_model.to(DEVICE)
 custom_model.eval()
 _last_weights_mtime = 0.0
+
+activity_model = ImmunoAIActivityNet(num_classes=len(ACTIVITY_CLASSES))
+activity_model.to(DEVICE)
+activity_model.eval()
+_last_activity_mtime = 0.0
+
+activity_checkpoint_info = {
+    "loaded": False,
+    "path": None,
+    "filename": None,
+    "val_acc": None,
+    "epoch": None,
+    "classes": list(ACTIVITY_CLASSES),
+    "seq_len": 5,
+    "crop_size": 128,
+}
 
 
 def check_and_reload_custom_weights(force: bool = False):
@@ -146,13 +211,186 @@ def check_and_reload_custom_weights(force: bool = False):
         return False
 
 
+def check_and_reload_activity_weights(force: bool = False):
+    """Dynamically reloads Step 2 activity classifier weights when placed on disk."""
+    global _last_activity_mtime, activity_model, activity_checkpoint_info
+    weights_file = find_activity_weights()
+    if not weights_file or not weights_file.exists():
+        if force:
+            print(f"[Predictor Activity] Waiting for Step 2 weights at '{SAVED_MODEL_DIR / 'immunoai_activity.pth'}' (Detection-only mode active).")
+        return False
+
+    try:
+        current_mtime = weights_file.stat().st_mtime
+        if force or current_mtime != _last_activity_mtime:
+            checkpoint = torch.load(str(weights_file), map_location=DEVICE)
+            if isinstance(checkpoint, dict):
+                state_dict = checkpoint.get("model_state_dict") or checkpoint.get("state_dict") or checkpoint
+                classes = checkpoint.get("classes") or list(ACTIVITY_CLASSES)
+                seq_len = int(checkpoint.get("seq_len", 5))
+                crop_size = int(checkpoint.get("crop_size", 128))
+                val_acc = checkpoint.get("val_acc")
+                epoch = checkpoint.get("epoch")
+            else:
+                state_dict = checkpoint
+                classes = list(ACTIVITY_CLASSES)
+                seq_len = 5
+                crop_size = 128
+                val_acc = None
+                epoch = None
+
+            if len(classes) != activity_model.num_classes:
+                activity_model = ImmunoAIActivityNet(num_classes=len(classes))
+
+            activity_model.load_state_dict(state_dict, strict=True)
+            activity_model.to(DEVICE)
+            activity_model.eval()
+            _last_activity_mtime = current_mtime
+
+            activity_checkpoint_info["loaded"] = True
+            activity_checkpoint_info["path"] = str(weights_file)
+            activity_checkpoint_info["filename"] = weights_file.name
+            activity_checkpoint_info["val_acc"] = val_acc
+            activity_checkpoint_info["epoch"] = epoch
+            activity_checkpoint_info["classes"] = list(classes)
+            activity_checkpoint_info["seq_len"] = seq_len
+            activity_checkpoint_info["crop_size"] = crop_size
+
+            acc_msg = f" (Val Acc: {val_acc:.2f}%, Epoch {epoch})" if val_acc is not None else ""
+            print(f"[Predictor Activity] ✅ Loaded Step 2 ActivityNet from {weights_file.name}{acc_msg} | Classes: {classes}")
+            return True
+    except Exception as e:
+        print(f"[Predictor Activity Error] Could not load activity weights from {weights_file}: {e}")
+        return False
+
+
 check_and_reload_custom_weights(force=True)
+check_and_reload_activity_weights(force=True)
 
 custom_transform = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor(),
     transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
 ])
+
+activity_crop_transform = transforms.Compose([
+    transforms.Resize((128, 128)),
+    transforms.ToTensor(),
+    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+])
+
+# Rolling per-person temporal crop buffer for Step 2 ActivityNet
+_activity_tracks: dict = {}
+_next_track_id: int = 1
+
+
+def _extract_person_crop_and_geom(pil_img: Image.Image, box_pct: list) -> tuple[torch.Tensor, torch.Tensor]:
+    """Crops a detected person (with 10% context margin) and builds 4D geometry tensor."""
+    img_w, img_h = pil_img.size
+    bx, by, bw, bh = [float(v) for v in box_pct]
+
+    pad_w = bw * 0.10
+    pad_h = bh * 0.10
+    x1_pct = max(0.0, bx - pad_w)
+    y1_pct = max(0.0, by - pad_h)
+    x2_pct = min(100.0, bx + bw + pad_w)
+    y2_pct = min(100.0, by + bh + pad_h)
+
+    px1 = max(0, int(round(x1_pct / 100.0 * img_w)))
+    py1 = max(0, int(round(y1_pct / 100.0 * img_h)))
+    px2 = min(img_w, max(px1 + 8, int(round(x2_pct / 100.0 * img_w))))
+    py2 = min(img_h, max(py1 + 8, int(round(y2_pct / 100.0 * img_h))))
+
+    crop = pil_img.crop((px1, py1, px2, py2))
+    crop_t = activity_crop_transform(crop)
+
+    bw_n = max(0.01, min(1.0, bw / 100.0))
+    bh_n = max(0.01, min(1.0, bh / 100.0))
+    ar_n = max(0.0, min(1.0, (bw_n / bh_n) / 3.0))
+    cy_n = max(0.0, min(1.0, (by + bh * 0.5) / 100.0))
+    geom_t = torch.tensor([bw_n, bh_n, ar_n, cy_n], dtype=torch.float32)
+    return crop_t, geom_t
+
+
+def classify_box_activities(pil_img: Image.Image, boxes: list) -> list:
+    """
+    Updates rolling T=5 temporal crop buffers per detected person box and runs
+    ImmunoAIActivityNet in one batch. Attaches activity metadata to each box.
+    """
+    global _next_track_id
+    if not boxes or not activity_checkpoint_info.get("loaded"):
+        return boxes
+
+    now_t = time.time()
+    seq_len = activity_checkpoint_info.get("seq_len", 5)
+
+    # Prune stale person tracks inactive for > 5 seconds
+    stale_ids = [tid for tid, tr in _activity_tracks.items() if now_t - tr["last_seen"] > 5.0]
+    for tid in stale_ids:
+        _activity_tracks.pop(tid, None)
+
+    seq_frames_list = []
+    seq_geoms_list = []
+    used_tracks = set()
+
+    for b_item in boxes:
+        bx, by, bw, bh = b_item["box"]
+        cx, cy = bx + bw * 0.5, by + bh * 0.5
+
+        best_tid = None
+        best_dist = 22.0  # match within 22% screen center distance
+        for tid, tr in _activity_tracks.items():
+            if tid in used_tracks:
+                continue
+            tx, ty = tr["center"]
+            dist = ((cx - tx) ** 2 + (cy - ty) ** 2) ** 0.5
+            if dist < best_dist:
+                best_dist = dist
+                best_tid = tid
+
+        if best_tid is None:
+            best_tid = _next_track_id
+            _next_track_id += 1
+            _activity_tracks[best_tid] = {
+                "center": (cx, cy),
+                "last_seen": now_t,
+                "history": deque(maxlen=seq_len),
+            }
+        else:
+            _activity_tracks[best_tid]["center"] = (cx, cy)
+            _activity_tracks[best_tid]["last_seen"] = now_t
+
+        used_tracks.add(best_tid)
+        crop_t, geom_t = _extract_person_crop_and_geom(pil_img, b_item["box"])
+        hist = _activity_tracks[best_tid]["history"]
+        hist.append((crop_t, geom_t))
+
+        # Pad left with earliest frame if track is < seq_len frames old
+        items = list(hist)
+        while len(items) < seq_len:
+            items.insert(0, items[0])
+
+        seq_frames_list.append(torch.stack([it[0] for it in items], dim=0))
+        seq_geoms_list.append(torch.stack([it[1] for it in items], dim=0))
+
+    batch_frames = torch.stack(seq_frames_list, dim=0).to(DEVICE)
+    batch_geoms = torch.stack(seq_geoms_list, dim=0).to(DEVICE)
+    classes = activity_checkpoint_info.get("classes", ACTIVITY_CLASSES)
+
+    with torch.no_grad():
+        logits = activity_model(batch_frames, batch_geoms)
+        probs = torch.softmax(logits, dim=-1).cpu()
+
+    for idx, b_item in enumerate(boxes):
+        p_vec = probs[idx]
+        cls_idx = int(p_vec.argmax().item())
+        cls_name = classes[cls_idx] if cls_idx < len(classes) else "Walking"
+        act_conf = round(float(p_vec[cls_idx].item()) * 100.0, 1)
+        b_item["activity"] = cls_name
+        b_item["activity_confidence"] = act_conf
+        b_item["is_alert_activity"] = cls_name in ALERT_ACTIVITIES
+
+    return boxes
 
 ACTIVE_ENGINE = "custom"
 
@@ -292,6 +530,7 @@ def predict_frame(base64_data: str, threshold: float = 0.50, engine: str = None)
     pil_img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
 
     check_and_reload_custom_weights()
+    check_and_reload_activity_weights()
     tensor = custom_transform(pil_img).unsqueeze(0).to(DEVICE)
 
     use_detect_head = checkpoint_info.get("has_detect_head", False)
@@ -313,7 +552,6 @@ def predict_frame(base64_data: str, threshold: float = 0.50, engine: str = None)
             logits = custom_model(tensor)
             prob = torch.sigmoid(logits).item()
             detections = []
-    inference_ms = round((time.time() - start_time) * 1000.0, 1)
 
     confidence  = round(prob * 100.0, 1)
     is_intruder = prob >= threshold
@@ -329,7 +567,35 @@ def predict_frame(base64_data: str, threshold: float = 0.50, engine: str = None)
     else:
         box = None
 
-    status_tag = "🚨 INTRUDER" if is_intruder else "✅ NORMAL"
+    has_activity_model = bool(activity_checkpoint_info.get("loaded", False))
+    frame_activity = "INTRUSION" if is_intruder else "CLEAR"
+    frame_activity_conf = confidence
+    requires_alert = bool(is_intruder)
+
+    if is_intruder and boxes and has_activity_model:
+        boxes = classify_box_activities(pil_img, boxes)
+        # Prioritize most critical non-walking activity across detected people
+        top_box = max(
+            boxes,
+            key=lambda b: (
+                ACTIVITY_SEVERITY.get(b.get("activity", "Walking"), 0),
+                b.get("activity_confidence", 0.0),
+            ),
+        )
+        frame_activity = top_box.get("activity", "Walking")
+        frame_activity_conf = top_box.get("activity_confidence", confidence)
+        requires_alert = any(b.get("is_alert_activity", False) for b in boxes)
+
+    inference_ms = round((time.time() - start_time) * 1000.0, 1)
+
+    if not is_intruder:
+        status_tag = "✅ NORMAL"
+    elif has_activity_model and not requires_alert:
+        status_tag = f"🚶 {frame_activity.upper()} ({frame_activity_conf:.0f}%)"
+    else:
+        act_label = f" [{frame_activity.upper()} {frame_activity_conf:.0f}%]" if has_activity_model else ""
+        status_tag = f"🚨 ALERT{act_label}"
+
     mode_tag = "BBox-Head" if (use_detect_head and detections) else "GradCAM"
     box_str = f"box=[{', '.join(str(v) for v in box)}] ({len(boxes)} obj, {mode_tag})" if box else "box=None"
     print(
@@ -338,16 +604,20 @@ def predict_frame(base64_data: str, threshold: float = 0.50, engine: str = None)
     )
 
     return {
-        "is_intruder" : bool(is_intruder),
-        "confidence"  : confidence,
-        "prob"        : round(prob, 4),
-        "logit"       : round(logits.item(), 4),
-        "inference_ms": inference_ms,
-        "box"         : box,
-        "boxes"       : boxes,
-        "engine"      : "custom",
-        "model"       : "ImmunoAICNN (PyTorch Custom CNN)",
-        "timestamp"   : time.strftime("%I:%M:%S %p")
+        "is_intruder"        : bool(is_intruder),
+        "confidence"         : confidence,
+        "prob"               : round(prob, 4),
+        "logit"              : round(logits.item(), 4),
+        "inference_ms"       : inference_ms,
+        "box"                : box,
+        "boxes"              : boxes,
+        "activity"           : frame_activity,
+        "activity_confidence": frame_activity_conf,
+        "has_activity_model" : has_activity_model,
+        "requires_alert"     : bool(requires_alert),
+        "engine"             : "custom",
+        "model"              : "ImmunoAICNN + ActivityNet (PyTorch)",
+        "timestamp"          : time.strftime("%I:%M:%S %p")
     }
 
 
@@ -365,4 +635,8 @@ def get_status() -> dict:
         "custom_val_iou": checkpoint_info["val_iou"],
         "custom_epoch": checkpoint_info["epoch"],
         "has_detect_head": checkpoint_info["has_detect_head"],
+        "activity_weights_loaded": activity_checkpoint_info["loaded"],
+        "activity_weights_file": activity_checkpoint_info["filename"],
+        "activity_val_acc": activity_checkpoint_info["val_acc"],
+        "activity_classes": activity_checkpoint_info["classes"],
     }
